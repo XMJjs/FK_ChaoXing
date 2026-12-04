@@ -425,3 +425,31 @@ dialog::backdrop { background: #16241dc2; }
 @keyframes reveal-distribution { from { clip-path: inset(0 85% 0 0) view-box; } to { clip-path: inset(0) view-box; } }
 @keyframes reveal-slot { from { transform: scaleX(.2); opacity: .65; } to { transform: scaleX(1); opacity: 1; } }
 @keyframes loading-course { to { transform: rotate(360deg); } }
+
+/* ---- 作业自动答题页面（workss/homework 功能专用，独立于课程任务） ---- */
+.hw-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin: 0 0 14px; }
+.hw-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted, #50635b); min-width: 220px; }
+.hw-field select { padding: 8px 10px; border: 1px solid var(--line, #d7e4dc); border-radius: 8px; background: #fff; font: inherit; color: inherit; }
+.hw-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.hw-check { width: 40px; text-align: center; }
+.hw-result { margin: 10px 0 6px; }
+.hw-result .table-wrap { margin-top: 4px; }
+.hw-log-wrap { margin-top: 12px; }
+.hw-log-wrap summary { cursor: pointer; color: var(--muted, #50635b); font-size: 13px; }
+.hw-log { margin: 8px 0 0; max-height: 320px; overflow: auto; padding: 12px; border-radius: 10px;
+          background: var(--console, #202b35); color: #dfe8f2; font-size: 12px; line-height: 1.6;
+          white-space: pre-wrap; word-break: break-all; }
+@media (max-width: 720px) {
+  .hw-toolbar { flex-direction: column; align-items: stretch; }
+  .hw-actions { width: 100%; }
+}
+
+.hw-disabled { border-left: 4px solid #c9822f; background: #fff8ee; }
+.hw-disabled h2 { color: #8a491c; }
+
+/* 空结果时不要占半屏 */
+.hw-result .empty { padding: 22px 12px; }
+.hw-row-actions { white-space: nowrap; }
+/* 窄屏下状态徽章不要逐字竖排 */
+.status { white-space: nowrap; }
+@media (max-width: 720px) { .hw-result .mono { font-size: 12px; } }

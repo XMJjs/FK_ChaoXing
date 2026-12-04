@@ -117,7 +117,7 @@ def main():
         del sys.argv[index:index + 2]
         stream = open(log_path, "w", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = stream
-    if any(flag in sys.argv for flag in ("--solo-worker", "--solo-courses", "--solo-ai-check")):
+    if any(flag in sys.argv for flag in ("--solo-worker", "--solo-courses", "--solo-ai-check", "--solo-homework")):
         os.environ["CHAOXING_NONINTERACTIVE"] = "1"
         if sys.stdout is None:
             sys.stdout = open(os.devnull, "w", encoding="utf-8")
@@ -126,15 +126,23 @@ def main():
         if sys.stdin is None:
             sys.stdin = open(os.devnull, "r", encoding="utf-8")
 
-    if "--solo-courses" in sys.argv or "--solo-ai-check" in sys.argv:
+    if "--solo-courses" in sys.argv or "--solo-ai-check" in sys.argv or "--solo-homework" in sys.argv:
         ai_mode = "--solo-ai-check" in sys.argv
-        sys.argv.remove("--solo-ai-check" if ai_mode else "--solo-courses")
+        homework_mode = "--solo-homework" in sys.argv
+        for flag in ("--solo-ai-check", "--solo-courses", "--solo-homework"):
+            if flag in sys.argv:
+                sys.argv.remove(flag)
         if "-c" in sys.argv:
             config_path = Path(sys.argv[sys.argv.index("-c") + 1])
         elif "--config" in sys.argv:
             config_path = Path(sys.argv[sys.argv.index("--config") + 1])
         else:
             config_path = app_dir / "config.ini"
+        if homework_mode:
+            # 作业自动答题：参数原样转交 homework_cli（list / answer / dump）
+            import homework_cli
+
+            raise SystemExit(homework_cli.main(sys.argv[1:]))
         output_path = None
         output_flag = "--ai-output" if ai_mode else "--courses-output"
         if output_flag in sys.argv:

@@ -34,10 +34,22 @@ NOTIFICATION_DEFAULTS = {
     "tg_chat_id": "",
 }
 
+# 作业自动答题（「作业答题」标签页 / homework_cli.py 共用）
+HOMEWORK_DEFAULTS = {
+    "enabled": "true",
+    "submit": "false",
+    "cover_rate": "0.9",
+    "max_works": "20",
+    "only_undone": "true",
+    "random_fill": "false",
+    "delay": "1",
+}
+
 DEFAULTS = {
     "common": COMMON_DEFAULTS,
     "tiku": TIKU_DEFAULTS,
     "notification": NOTIFICATION_DEFAULTS,
+    "homework": HOMEWORK_DEFAULTS,
 }
 
 BOOL_FIELDS = {
@@ -46,6 +58,10 @@ BOOL_FIELDS = {
     ("common", "add_learning_count"),
     ("tiku", "check_llm_connection"),
     ("tiku", "submit"),
+    ("homework", "enabled"),
+    ("homework", "submit"),
+    ("homework", "only_undone"),
+    ("homework", "random_fill"),
 }
 
 NOTIFICATION_PROVIDERS = ("", "ServerChan", "Qmsg", "Bark", "Telegram")
@@ -55,6 +71,14 @@ FLAT_MAP = {
     "notify_provider": ("notification", "provider"),
     "notify_url": ("notification", "url"),
     "notify_tg_chat_id": ("notification", "tg_chat_id"),
+    # homework.submit / cover_rate / delay 与 tiku 同名，必须走前缀键名避免覆盖
+    "homework_enabled": ("homework", "enabled"),
+    "homework_submit": ("homework", "submit"),
+    "homework_cover_rate": ("homework", "cover_rate"),
+    "homework_max_works": ("homework", "max_works"),
+    "homework_only_undone": ("homework", "only_undone"),
+    "homework_random_fill": ("homework", "random_fill"),
+    "homework_delay": ("homework", "delay"),
 }
 
 COMMENTS = {
@@ -80,6 +104,13 @@ COMMENTS = {
     ("notification", "provider"): "ServerChan / Qmsg / Bark / Telegram；留空关闭通知",
     ("notification", "url"): "推送服务 URL（含密钥，请勿分享配置）",
     ("notification", "tg_chat_id"): "仅 Telegram 使用",
+    ("homework", "enabled"): "false=暂停作业答题（页面只读，不执行作答）",
+    ("homework", "submit"): "true=覆盖率达标即提交作业；false=只保存不提交（推荐先自检）",
+    ("homework", "cover_rate"): "作业提交所需的最低题库覆盖率，0-1",
+    ("homework", "max_works"): "单次最多处理的作业份数，1-100",
+    ("homework", "only_undone"): "true=只处理未交作业",
+    ("homework", "random_fill"): "true=题库未命中时随机作答（会降低正确率）",
+    ("homework", "delay"): "每份作业之间的等待秒数",
 }
 
 
@@ -156,6 +187,9 @@ def save(path, values, check=True, check_ai=True):
     return config
 
 
+SECTION_ORDER = ("common", "tiku", "homework", "notification")
+
+
 def render(config):
     """生成带简短中文说明的 INI 文本。"""
     lines = [
@@ -163,7 +197,9 @@ def render(config):
         "; 密码、Cookie、API Key 均为本机明文保存，请勿分享此文件。",
         "",
     ]
-    for section in ("common", "tiku", "notification"):
+    for section in SECTION_ORDER:
+        if section not in DEFAULTS:
+            continue
         if section == "notification" and not any(
             config[section].get(key, "").strip() for key in NOTIFICATION_DEFAULTS
         ):
@@ -233,6 +269,26 @@ def validate(config, check_ai=True):
         _validate_url(url, "通知 URL", required=True)
     if provider == "Telegram" and not notification.get("tg_chat_id", "").strip():
         raise ValueError("Telegram 通知需要填写 Chat ID。")
+
+    homework = config.get("homework", {})
+    try:
+        cover_rate = float(homework.get("cover_rate", HOMEWORK_DEFAULTS["cover_rate"]))
+    except (TypeError, ValueError):
+        raise ValueError("作业最低覆盖率必须是 0 到 1 之间的数值。") from None
+    if not math.isfinite(cover_rate) or not 0 <= cover_rate <= 1:
+        raise ValueError("作业最低覆盖率必须是 0 到 1 之间的数值。")
+    try:
+        max_works = int(float(homework.get("max_works", HOMEWORK_DEFAULTS["max_works"])))
+    except (TypeError, ValueError):
+        raise ValueError("单次作业数量上限必须是 1 到 100 之间的整数。") from None
+    if not 1 <= max_works <= 100:
+        raise ValueError("单次作业数量上限必须是 1 到 100 之间的整数。")
+    try:
+        homework_delay = float(homework.get("delay", HOMEWORK_DEFAULTS["delay"]))
+    except (TypeError, ValueError):
+        raise ValueError("作业间隔必须是大于等于 0 的有限数值。") from None
+    if not math.isfinite(homework_delay) or homework_delay < 0:
+        raise ValueError("作业间隔必须是大于等于 0 的有限数值。")
 
 
 def _validate_url(value, label, required=False):

@@ -4,6 +4,7 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Add homework auto-answering: a standalone `api/homework.py` protocol/runner layer, a shared `homework_cli.py` entry (also exposed as `solo.py --solo-homework`), a Web page at `/homework` with `homework_jobs` background runner, and a new「作业答题」tab in the Windows desktop assistant. Defaults to save-only; submitting requires an explicit switch, and answers are matched by the ported OCS matcher (`api/ocs_match`).
 - Added a queue for manually requested runs, with pause, resume, defer and cancel controls, plus an administrator-wide view.
 - Keep manually enabled queues active through successful launches and missed Beijing-time windows until paused or removed.
 - Redesign the responsive WebUI workspace, task records, queue, settings, account forms and administration.

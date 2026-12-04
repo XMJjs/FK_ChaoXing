@@ -49,10 +49,12 @@ def create_app(test_config=None):
     from .dashboard import dashboard_bp
     from .admin import admin_bp
     from .task_queue import queue_bp
+    from .homework import homework_bp
     app.register_blueprint(auth_bp)
     app.register_blueprint(dashboard_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(queue_bp)
+    app.register_blueprint(homework_bp)
     app.teardown_appcontext(close_db)
 
     @app.context_processor

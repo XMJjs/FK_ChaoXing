@@ -23,17 +23,24 @@ DEFAULT_CONFIG = {
              "manual_mode_default": "batch", "manual_mode_separator": ";",
              "true_list": "正确,对,√,是", "false_list": "错误,错,×,否,不对,不正确"},
     "notification": {"provider": "", "url": "", "tg_chat_id": ""},
+    "homework": {"enabled": True, "submit": False, "cover_rate": 0.9, "max_works": 20,
+                 "only_undone": True, "random_fill": False, "delay": 1.0},
 }
 SECRET_FIELDS = {("common", "password"), ("common", "cookies"), ("tiku", "tokens"), ("tiku", "key"),
                  ("tiku", "go_authorization"), ("tiku", "siliconflow_key"),
                  ("notification", "url"), ("notification", "tg_chat_id")}
 BOOL_FIELDS = {("common", "use_cookies"), ("common", "add_learning_count"), ("common", "force_video_time"),
                ("tiku", "check_llm_connection"), ("tiku", "submit"),
-               ("tiku", "likeapi_search"), ("tiku", "likeapi_vision"), ("tiku", "likeapi_retry")}
+               ("tiku", "likeapi_search"), ("tiku", "likeapi_vision"), ("tiku", "likeapi_retry"),
+               ("homework", "enabled"), ("homework", "submit"),
+               ("homework", "only_undone"), ("homework", "random_fill")}
 INT_FIELDS = {("common", "jobs"), ("common", "target_count"), ("tiku", "min_interval_seconds"),
-              ("tiku", "likeapi_retry_times"), ("tiku", "go_retry_times")}
+              ("tiku", "likeapi_retry_times"), ("tiku", "go_retry_times"),
+              ("homework", "max_works")}
 VISIBLE_BOOL_FIELDS = {("common", "use_cookies"), ("common", "add_learning_count"), ("common", "force_video_time"),
-                       ("tiku", "check_llm_connection"), ("tiku", "submit")}
+                       ("tiku", "check_llm_connection"), ("tiku", "submit"),
+                       ("homework", "enabled"), ("homework", "submit"),
+                       ("homework", "only_undone"), ("homework", "random_fill")}
 
 
 def _normalize_config(config):
@@ -55,6 +62,9 @@ def _decode_config(row):
         stored = json.loads(_fernet().decrypt(row["encrypted_config"]).decode())
     except (InvalidToken, ValueError, json.JSONDecodeError) as exc:
         raise RuntimeError("无法解密用户配置，请检查 CHAOXING_ENCRYPTION_KEY 是否改变") from exc
+    if not isinstance(stored, dict):
+        # 历史/异常写入可能不是 dict，按空配置处理而不是抛 AttributeError
+        stored = {}
     for section, values in stored.items():
         if section in config and isinstance(values, dict):
             config[section].update(values)
@@ -154,6 +164,11 @@ def validate_config(config):
         raise ValueError("Web 模式不支持需要终端输入的 ask 选项")
     if config["tiku"]["provider"] == "TikuManual":
         raise ValueError("Web 模式不支持命令行手动题库")
+    homework = config.get("homework") or {}
+    if "cover_rate" in homework and not 0.0 <= float(homework["cover_rate"]) <= 1.0:
+        raise ValueError("作业覆盖率阈值必须在 0 到 1 之间")
+    if "max_works" in homework and not 1 <= int(homework["max_works"]) <= 100:
+        raise ValueError("单次作业数量上限必须在 1 到 100 之间")
 
 
 def save_config(user_id, config):
