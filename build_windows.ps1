@@ -8,8 +8,16 @@ python -m PyInstaller --clean --noconfirm --onefile --windowed `
   --add-data "resource;resource" `
   --add-data "solo_config_template.ini;." `
   --hidden-import tkinter `
+  --hidden-import homework_cli `
+  --hidden-import api.homework `
+  --hidden-import api.ocs_matcher `
+  --hidden-import api.ocs_match `
   --exclude-module flask `
   --exclude-module webapp `
+  --exclude-module matplotlib `
+  --exclude-module numpy `
+  --exclude-module scipy `
+  --exclude-module pandas `
   solo.py
 
 Write-Host "Single-user executable: $root\dist\ChaoxingSolo.exe"

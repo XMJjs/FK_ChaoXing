@@ -55,13 +55,14 @@ OPTION_HELP = {
     "retry_interval": "失败或未开放章节再次尝试前的等待秒数，可填小数且不能小于 0。",
     "add_learning_count": "主任务完成后，继续轮询访问章节以增加学习次数；会显著延长运行时间。",
     "target_count": "增加学习次数时的目标总次数，所有章节轮流访问，每访问一次计 1 次。",
-    "provider": "关闭：不调用题库；AI：兼容 Chat Completions 的接口；SiliconFlow：硅基流动；也可选第三方题库并逗号回退。",
+    "provider": "关闭：不调用题库；AI：自动检测 Responses、Chat Completions、Anthropic Messages；也可选择其他题库。",
     "tokens": "言溪题库或 LIKE 知识库的 Token，多个用英文逗号分隔；仅所选第三方题库使用。",
     "url": "TikuAdapter 适配器地址，例如本机或局域网中的 tikuAdapter 服务；仅适配器题库使用。",
-    "endpoint": "AI 基础地址，通常以 /v1 结尾，不要附加 /chat/completions。题目和选项会发送给你配置的服务。",
+    "endpoint": "填写 AI 基础地址，通常以 /v1 结尾。题目和选项会发送给你配置的服务。",
     "key": "AI 服务的 API Key；界面遮罩，但本机 config.ini 为明文。不要分享配置文件，调用可能产生费用。",
-    "model": "填写服务商提供的准确模型 ID，而非显示名称。需支持 Chat Completions 文本请求。",
+    "model": "填写服务商提供的准确模型 ID。开启图片识别时需选择支持视觉的模型。",
     "http_proxy": "可选 HTTP(S) 代理地址；留空不显式设置代理（仍可能使用系统环境代理）。仅对 AI 服务生效。",
+    "ai_vision": "仅 AI 服务。开启后将题目图片发送给配置的视觉模型，依次检测 Responses、Chat Completions、Anthropic Messages。",
     "siliconflow_endpoint": "硅基流动完整请求地址，需包含 /v1/chat/completions；支持填写自定义兼容端点。",
     "siliconflow_key": "硅基流动 API Key；界面遮罩，本机明文保存。请求会向所填地址发送题目和选项，可能产生费用。",
     "siliconflow_model": "填写硅基流动账号可用的准确模型 ID，例如服务商模型列表中的标识。",
@@ -75,6 +76,13 @@ OPTION_HELP = {
     "notify_provider": "任务完成或失败时的外部通知：ServerChan、Qmsg、Bark 或 Telegram；留空关闭。",
     "notify_url": "推送服务 URL，通常已包含密钥；界面遮罩，本机明文保存。",
     "notify_tg_chat_id": "仅 Telegram 使用：接收消息的 Chat ID；界面遮罩。",
+    "homework_enabled": "作业答题总开关：取消勾选后「作业答题」页只做只读查询，不执行任何作答。",
+    "homework_submit": "作业独立提交开关：不勾选只保存（不写入成绩）；勾选后覆盖率达标即提交。建议先做「解析自检」。",
+    "homework_cover_rate": "作业提交所需的最低题库覆盖率，0 到 1；低于该值只保存。覆盖率不等于正确率。",
+    "homework_max_works": "单次「作业答题」最多处理的作业份数，1 到 100；超过部分需再次运行。",
+    "homework_only_undone": "只处理状态为未交的作业；取消勾选会连已交作业一起处理（可能覆盖已交答卷）。",
+    "homework_random_fill": "题库全部未命中时随机选择选项或填空，会降低正确率；默认关闭。",
+    "homework_delay": "每份作业之间的等待秒数，可填小数且不能小于 0，用于降低请求频率。",
 }
 
 
@@ -114,11 +122,17 @@ class SoloWindow:
         self.output_queue = queue.Queue()
         self.course_results = queue.Queue()
         self.ai_results = queue.Queue()
+        self.homework_results = queue.Queue()
         self.worker_lock = threading.Lock()
         self.closed = threading.Event()
         self.process = None
         self.course_process = None
         self.ai_process = None
+        self.homework_process = None
+        # 运行位：None / "course" / "homework"，启动前就占位，避免线程未赋值时的空档
+        self.run_owner = None
+        self.run_active = False
+        self.homework_items = []
         self.ai_check_pending = False
         self.task_log = None
         self.task_log_path = None
@@ -215,13 +229,16 @@ class SoloWindow:
         self.tabs = ttk.Notebook(outer)
         self.tabs.pack(fill="both", expand=True)
         run_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
+        homework_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
         config_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
         ai_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
         self.tabs.add(run_tab, text="运行控制")
+        self.tabs.add(homework_tab, text="作业答题")
         self.tabs.add(config_tab, text="单人配置")
         self.tabs.add(ai_tab, text="AI 答题")
 
         self._build_run_tab(run_tab)
+        self._build_homework_tab(homework_tab)
         self._build_config_tab(config_tab)
         self._build_ai_tab(ai_tab)
         self.tabs.enable_traversal()
@@ -289,6 +306,301 @@ class SoloWindow:
         history_scroll.pack(side="right", fill="y")
         self.history_tree.bind("<Double-1>", lambda _event: self.open_history_log())
 
+    def _build_homework_tab(self, parent):
+        controls = ttk.Frame(parent, style="Launch.TFrame", padding=(13, 9))
+        controls.pack(fill="x", pady=(0, 8))
+        ttk.Label(controls, text="作业自动答题", style="Launch.TLabel").pack(side="left", padx=(0, 12))
+        self.homework_status_var = tk.StringVar(value="未开始")
+        self.homework_status_label = ttk.Label(
+            controls, textvariable=self.homework_status_var, style="idle.Status.TLabel"
+        )
+        self.homework_status_label.pack(side="left")
+        self.homework_refresh_button = ttk.Button(
+            controls, text="拉取作业列表", style="Primary.TButton", command=self.homework_refresh
+        )
+        self.homework_refresh_button.pack(side="right")
+        # 让用户随时看到当前提交模式，避免误以为点按钮就一定提交或不提交
+        self.homework_mode_var = tk.StringVar(value="")
+        ttk.Label(controls, textvariable=self.homework_mode_var,
+                  style="Hint.TLabel").pack(side="left", padx=(12, 0))
+
+        # 操作按钮单独一行：默认窗口宽度下 4 个按钮并排会挤掉“拉取作业列表”
+        actions = ttk.Frame(parent, style="Panel.TFrame", padding=(4, 0, 4, 8))
+        actions.pack(fill="x")
+        # 先 pack 右侧按钮，再 pack 左侧提示文本：否则长文本会先占满整行把按钮挤出去
+        self.homework_submit_button = ttk.Button(
+            actions, text="直接提交", style="Stop.TButton",
+            command=lambda: self.homework_answer("submit"), state="disabled",
+        )
+        self.homework_submit_button.pack(side="right", padx=(8, 6))
+        self.homework_save_button = ttk.Button(
+            actions, text="仅保存", command=lambda: self.homework_answer("save"), state="disabled"
+        )
+        self.homework_save_button.pack(side="right", padx=(8, 0))
+        self.homework_dry_button = ttk.Button(
+            actions, text="解析自检", command=lambda: self.homework_answer("dry"), state="disabled"
+        )
+        self.homework_dry_button.pack(side="right")
+        ttk.Label(
+            actions,
+            text="勾选作业后：解析自检（不写入）→ 仅保存 → 确认无误再提交",
+            style="Help.TLabel",
+        ).pack(side="left", padx=(6, 12))
+
+        panes = ttk.PanedWindow(parent, orient="vertical")
+        panes.pack(fill="both", expand=True)
+
+        list_panel = self._panel(
+            panes, "作业列表", "勾选要处理的作业；「解析自检」只统计覆盖率，不写入学习通。", tone="Mint"
+        )
+        panes.add(list_panel, weight=3)
+        columns = ("course", "title", "deadline", "status")
+        tree_holder = ttk.Frame(list_panel, style="Panel.TFrame")
+        tree_holder.pack(fill="both", expand=True)
+        self.homework_tree = ttk.Treeview(
+            tree_holder, columns=columns, show="headings", height=8, selectmode="extended"
+        )
+        self.homework_tree.tag_configure("alternate", background="#f6faf7")
+        for column, title, width, anchor in (
+            ("course", "课程", 150, "w"),
+            ("title", "作业", 250, "w"),
+            ("deadline", "截止时间", 130, "w"),
+            ("status", "状态", 70, "center"),
+        ):
+            self.homework_tree.heading(column, text=title)
+            self.homework_tree.column(column, width=width, minwidth=60, anchor=anchor)
+        tree_scroll = ttk.Scrollbar(tree_holder, orient="vertical", command=self.homework_tree.yview)
+        tree_scroll_x = ttk.Scrollbar(tree_holder, orient="horizontal", command=self.homework_tree.xview)
+        self.homework_tree.configure(yscrollcommand=tree_scroll.set, xscrollcommand=tree_scroll_x.set)
+        self.homework_tree.grid(row=0, column=0, sticky="nsew")
+        tree_scroll.grid(row=0, column=1, sticky="ns")
+        tree_scroll_x.grid(row=1, column=0, sticky="ew")
+        tree_holder.rowconfigure(0, weight=1)
+        tree_holder.columnconfigure(0, weight=1)
+
+        log_panel = self._panel(
+            panes, "作业输出", "题库作答、覆盖率与提交结果；默认只保存，确认后再提交。", tone="Sky"
+        )
+        panes.add(log_panel, weight=2)
+        self.homework_log_text = tk.Text(
+            log_panel, wrap="word", state="disabled", bg=CONSOLE, fg="#e6f2ed",
+            selectbackground="#365f63", selectforeground=WHITE,
+            insertbackground=WHITE, relief="flat", padx=12, pady=10,
+            highlightthickness=1, highlightbackground=CONSOLE, highlightcolor="#86cbb0",
+            font=("Cascadia Mono", 10), height=9,
+        )
+        log_scroll = ttk.Scrollbar(log_panel, orient="vertical", command=self.homework_log_text.yview)
+        self.homework_log_text.configure(yscrollcommand=log_scroll.set)
+        self.homework_log_text.pack(side="left", fill="both", expand=True)
+        log_scroll.pack(side="right", fill="y")
+
+    # ---- 作业答题：列表 / 作答 / 结果 ----
+    def _update_homework_mode(self, *_args):
+        """状态条实时显示「提交：开/关」，减少对默认行为的误解。"""
+        if not hasattr(self, "homework_mode_var"):
+            return
+        if not self._homework_enabled():
+            self.homework_mode_var.set("已暂停（只读）")
+            return
+        variable = self.values.get("homework_submit")
+        enabled = bool(variable.get()) if variable is not None else False
+        self.homework_mode_var.set("提交：开" if enabled else "提交：关（默认只保存）")
+
+    def _homework_enabled(self):
+        variable = self.values.get("homework_enabled")
+        return True if variable is None else bool(variable.get())
+
+    def _homework_busy(self, busy, text=None, state="running"):
+        if text:
+            self.homework_status_var.set(text)
+            self.homework_status_label.configure(style=f"{state}.Status.TLabel")
+        self.homework_refresh_button.configure(state="disabled" if busy else "normal")
+        has_items = bool(self.homework_items) and self._homework_enabled()
+        for button in (self.homework_dry_button, self.homework_save_button, self.homework_submit_button):
+            button.configure(state="disabled" if busy or not has_items else "normal")
+
+    def _homework_append(self, line):
+        self.homework_log_text.configure(state="normal")
+        self.homework_log_text.insert("end", line + "\n")
+        line_count = int(self.homework_log_text.index("end-1c").split(".")[0])
+        if line_count > 800:
+            self.homework_log_text.delete("1.0", f"{line_count - 800}.0")
+        self.homework_log_text.see("end")
+        self.homework_log_text.configure(state="disabled")
+
+    def homework_refresh(self):
+        if self.homework_process is not None:
+            return
+        # 与课程任务共用运行位：先占位再起线程，线程里的 homework_process 挡不住空档
+        if not self._claim_run("homework"):
+            return
+        try:
+            self.save_config(show_message=False, validate_ai=False)
+        except (OSError, ValueError) as exc:
+            self._release_run("homework")
+            messagebox.showerror("保存失败", str(exc))
+            return
+        self._homework_busy(True, "正在登录并拉取作业…", "running")
+        self._homework_append("—— 拉取作业列表 ——")
+        result_path = self.app_dir / f".homework-{uuid.uuid4().hex}.json"
+        command = worker_command("--solo-homework", self.config_path)
+        command.extend(["list", "--output", str(result_path)])
+        threading.Thread(
+            target=self._homework_worker,
+            args=(command, result_path, "list", 300),
+            daemon=True,
+        ).start()
+
+    def homework_answer(self, mode):
+        if self.homework_process is not None:
+            return
+        if not self._homework_enabled():
+            messagebox.showinfo(
+                "作业答题已暂停",
+                "请先在「单人配置 → 作业自动答题」勾选「启用作业答题」，保存后再作答。",
+            )
+            return
+        selection = list(self.homework_tree.selection())
+        if not selection:
+            messagebox.showinfo("未选择作业", "请先在作业列表中勾选要处理的作业。")
+            return
+        if not self._claim_run("homework"):
+            return
+        if mode == "submit" and not messagebox.askyesno(
+            "确认提交", "确认把所选作业提交到学习通？提交后学生端会记录成绩。"
+        ):
+            self._release_run("homework")
+            return
+        try:
+            self.save_config(show_message=False, validate_ai=False)
+        except (OSError, ValueError) as exc:
+            self._release_run("homework")
+            messagebox.showerror("保存失败", str(exc))
+            return
+
+        labels = {"dry": "解析自检", "save": "仅保存", "submit": "直接提交"}
+        self._homework_busy(True, f"正在{labels.get(mode, '处理')}…", "running")
+        self._homework_append(f"—— {labels.get(mode, mode)}：{len(selection)} 份作业 ——")
+        result_path = self.app_dir / f".homework-{uuid.uuid4().hex}.json"
+        command = worker_command("--solo-homework", self.config_path)
+        command.extend(["answer", "--output", str(result_path)])
+        for work_id in selection:
+            command.extend(["--work-id", str(work_id)])
+        if mode == "dry":
+            command.append("--dry-run")
+        elif mode == "submit":
+            command.append("--submit")
+        else:
+            command.append("--save-only")
+        threading.Thread(
+            target=self._homework_worker,
+            args=(command, result_path, mode, 900),
+            daemon=True,
+        ).start()
+
+    def _homework_worker(self, command, result_path, kind, timeout):
+        process = None
+        try:
+            with self.worker_lock:
+                if self.closed.is_set():
+                    # 窗口已关闭：不启动子进程，但必须归还运行位
+                    self.run_owner = None
+                    self.run_active = False
+                    return
+                process = subprocess.Popen(
+                    command, cwd=self.app_dir, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    env=self._worker_env(),
+                )
+                self.homework_process = process
+            code = process.wait(timeout=timeout)
+            payload = {}
+            if result_path.exists():
+                try:
+                    payload = json.loads(result_path.read_text(encoding="utf-8"))
+                except ValueError:
+                    payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            self.homework_results.put((kind, code, payload))
+        except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+            if process is not None:
+                terminate_worker(process)
+            self.homework_results.put((kind, 1, {"ok": False, "error": str(exc)}))
+        except Exception as exc:  # noqa: BLE001 - 任何异常都要把结果回传，否则运行位不归还
+            if process is not None:
+                terminate_worker(process)
+            self.homework_results.put(
+                (kind, 1, {"ok": False, "error": f"{type(exc).__name__}: {exc}"})
+            )
+        finally:
+            with self.worker_lock:
+                self.homework_process = None
+            try:
+                result_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _show_homework_result(self, kind, code, payload):
+        # 任务结束（成功/失败/启动失败）都从队列回到这里，统一归还运行位
+        self.homework_process = None
+        self._release_run("homework")
+        payload = payload or {}
+        ok = bool(payload.get("ok"))
+        error = payload.get("error") or ""
+        if kind == "list":
+            items = payload.get("items") or []
+            self.homework_items = [item for item in items if isinstance(item, dict)]
+            for iid in self.homework_tree.get_children():
+                self.homework_tree.delete(iid)
+            for index, item in enumerate(self.homework_items):
+                work_id = str(item.get("work_id", ""))
+                if not work_id:
+                    continue
+                tags = ("alternate",) if index % 2 else ()
+                self.homework_tree.insert(
+                    "", "end", iid=work_id, tags=tags,
+                    values=(
+                        item.get("course_name") or item.get("course_id") or "—",
+                        item.get("title") or "(未命名作业)",
+                        item.get("deadline") or "—",
+                        item.get("status") or ("未交" if item.get("undone") else "已交"),
+                    ),
+                )
+            self._homework_busy(False)
+            if ok:
+                self.homework_status_var.set(f"已拉取 {len(self.homework_items)} 份作业")
+                self.homework_status_label.configure(style="success.Status.TLabel")
+                self._homework_append(f"共 {len(self.homework_items)} 份作业")
+            else:
+                self.homework_status_var.set("拉取失败")
+                self.homework_status_label.configure(style="failed.Status.TLabel")
+                self._homework_append(f"拉取失败：{error or '请检查登录配置与网络'}")
+            return
+
+        self._homework_busy(False)
+        results = payload.get("results") or []
+        for item in results:
+            if not isinstance(item, dict):
+                continue
+            rate = item.get("cover_rate")
+            rate_text = f"{rate * 100:.0f}%" if isinstance(rate, (int, float)) else "—"
+            mode_text = "已提交" if item.get("py_flag") == "" else "仅保存"
+            head = "✓" if item.get("ok") else "✗"
+            self._homework_append(
+                f"{head} {item.get('title') or item.get('work_id')} · "
+                f"命中 {item.get('hit', 0)}/{item.get('total', 0)} · 覆盖率 {rate_text} · "
+                f"{mode_text}{' · ' + item.get('error', '') if item.get('error') else ''}"
+            )
+        if ok:
+            self.homework_status_var.set(f"完成：{len(results)} 份")
+            self.homework_status_label.configure(style="success.Status.TLabel")
+        else:
+            self.homework_status_var.set("执行失败")
+            self.homework_status_label.configure(style="failed.Status.TLabel")
+            self._homework_append(f"执行失败：{error or '请查看作业输出'}")
+
     def _set_status(self, text, state):
         self.status_var.set(text)
         self.status_label.configure(style=f"{state}.Status.TLabel")
@@ -337,6 +649,23 @@ class SoloWindow:
         self._entry(notification, "通知 URL", "notify_url", show="•")
         self._entry(notification, "Telegram Chat ID", "notify_tg_chat_id", show="•")
         self.values["notify_provider"].trace_add("write", self._update_notify_fields)
+
+        homework = self._panel(
+            body,
+            "作业自动答题",
+            "「作业答题」标签页使用以下参数；默认只保存，确认解析无误后再提交。",
+            tone="Plum",
+        )
+        homework.pack(fill="x", pady=(0, 14))
+        self._check(homework, "启用作业答题", "homework_enabled")
+        self._check(homework, "允许覆盖率达标后直接提交", "homework_submit")
+        self.values["homework_enabled"].trace_add("write", self._update_homework_mode)
+        self.values["homework_submit"].trace_add("write", self._update_homework_mode)
+        self._entry(homework, "作业最低覆盖率（0–1）", "homework_cover_rate")
+        self._entry(homework, "单次作业数量上限（1–100）", "homework_max_works")
+        self._check(homework, "只处理未交作业", "homework_only_undone")
+        self._check(homework, "未命中时随机作答", "homework_random_fill")
+        self._entry(homework, "每份作业间隔（秒）", "homework_delay")
 
     def _scroll_body(self, parent):
         viewport = ttk.Frame(parent)
@@ -417,6 +746,8 @@ class SoloWindow:
                     key,
                     show="•" if key in {"key", "siliconflow_key", "tokens"} else None,
                 )
+            if provider == "AI":
+                self._check(panel, "AI 图片识别", "ai_vision")
         options = self._panel(body, "答题与提交", tone="Peach")
         options.pack(fill="x", pady=(0, 14))
         self._check(options, "启动时检查 AI 连接", "check_llm_connection")
@@ -546,6 +877,7 @@ class SoloWindow:
         self._update_provider()
         self._update_notify_fields()
         self._update_force_note()
+        self._update_homework_mode()
 
     def _tiku_values(self):
         values = {}
@@ -946,15 +1278,47 @@ class SoloWindow:
         if provider:
             choices = PROVIDER_CHOICES if provider in PROVIDER_CHOICES else (*PROVIDER_CHOICES, provider)
             self.widgets["provider"].configure(values=choices)
-        self.tabs.select(1)
+        # 按标签名选中「单人配置」，不要用索引：新增「作业答题」标签页后索引会漂移
+        for index, tab in enumerate(self.tabs.tabs()):
+            if self.tabs.tab(tab, "text") == "单人配置":
+                self.tabs.select(index)
+                break
         self.start_task()
 
     # ---------- 任务执行 ----------
+
+    RUN_OWNER_LABELS = {"course": "课程任务", "homework": "作业答题"}
+
+    def _claim_run(self, owner: str) -> bool:
+        """启动前先占位：进程句柄要等线程里才赋值，靠它判断会留出启动空档。
+
+        课程任务与作业答题共用一个运行位；同一侧快速重复点击也会被挡下。
+        """
+        if self.run_active:
+            other = self.RUN_OWNER_LABELS.get(self.run_owner, self.run_owner)
+            if other == self.RUN_OWNER_LABELS.get(owner):
+                messagebox.showinfo("正在运行", f"{other}正在进行中，请等待本次结束。")
+            else:
+                messagebox.showinfo(
+                    "已有任务在运行",
+                    f"当前正在运行{other}，请等待它结束或在对应页面停止后再试。",
+                )
+            return False
+        self.run_owner = owner
+        self.run_active = True
+        return True
+
+    def _release_run(self, owner: str) -> None:
+        if self.run_owner == owner:
+            self.run_owner = None
+            self.run_active = False
 
     def start_task(self):
         if self.ai_check_pending or self.course_process is not None:
             return False
         if self.process and self.process.poll() is None:
+            return False
+        if not self._claim_run("course"):
             return False
         try:
             if not self.values["course_list"].get().strip():
@@ -978,6 +1342,7 @@ class SoloWindow:
                 "本次任务会把已看完的音视频从 0 秒重新播放，normal 续播不生效。\n\n"
                 "如只想续播未完成视频，请取消勾选。是否继续启动？",
             ):
+                self._release_run("course")
                 return False
             self.save_config(show_message=False)
             command = worker_command("--solo-worker", self.config_path)
@@ -997,6 +1362,8 @@ class SoloWindow:
             self._close_task_log()
             self._append_log(f"启动失败：{exc}")
             messagebox.showerror("无法启动任务", str(exc))
+            # 启动失败必须归还运行位，否则作业答题会被永久挡住
+            self._release_run("course")
             return False
 
         self.stop_requested = False
@@ -1035,9 +1402,12 @@ class SoloWindow:
             terminate_worker(self.process)
             self._finish_task(self.process.returncode, "stopped")
         self.closed.set()
+        self.run_owner = None
+        self.run_active = False
         with self.worker_lock:
             terminate_worker(self.course_process)
             terminate_worker(self.ai_process)
+            terminate_worker(self.homework_process)
         self._close_task_log()
         self.root.destroy()
 
@@ -1108,6 +1478,11 @@ class SoloWindow:
                 break
         while True:
             try:
+                self._show_homework_result(*self.homework_results.get_nowait())
+            except queue.Empty:
+                break
+        while True:
+            try:
                 self._append_log(self.output_queue.get_nowait())
             except queue.Empty:
                 break
@@ -1118,6 +1493,7 @@ class SoloWindow:
             self.start_button.configure(state="normal")
             self.stop_button.configure(state="disabled")
             self.process = None
+            self._release_run("course")
             self.fetch_courses_button.configure(state="normal")
             self.check_ai_button.configure(state="normal")
             self._finish_task(code, status)

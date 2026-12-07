@@ -23,7 +23,7 @@ class SoloDesktopTests(unittest.TestCase):
         self.assertFalse(hasattr(SoloWindow, "schedule_windows"))
 
     def test_desktop_has_no_multi_profile_configuration_or_controls(self):
-        self.assertEqual(set(solo_config.DEFAULTS), {"common", "tiku", "notification"})
+        self.assertEqual(set(solo_config.DEFAULTS), {"common", "tiku", "notification", "homework"})
         for section, defaults in solo_config.DEFAULTS.items():
             for key in defaults:
                 self.assertNotIn("profile", key.lower(), f"{section}.{key}")

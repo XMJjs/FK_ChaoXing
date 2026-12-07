@@ -169,7 +169,8 @@ def _start_scheduled_task(user_id, profile_id, reservation_id, now=None):
             return None
         busy = active_profile_task(db, profile_id)
         if busy:
-            raise ProfileBusyError(f"配置档案已有活动任务：#{busy['id']}")
+            kind = "作业任务" if busy.get("kind") == "homework" else "任务"
+            raise ProfileBusyError(f"配置档案已有活动{kind}：#{busy['id']}")
         active = db.execute(
             "SELECT COUNT(*) FROM tasks WHERE user_id=? AND status IN ('queued','running','stopping')",
             (user_id,),
@@ -245,6 +246,9 @@ def _start_scheduled_task(user_id, profile_id, reservation_id, now=None):
 
 
 def run_due_schedules(app, now=None):
+    from .homework import reap_stopping_jobs
+
+    reap_stopping_jobs()
     local_now = _beijing_datetime(now)
     with transaction() as db:
         roll_pending_requests(db, local_now)

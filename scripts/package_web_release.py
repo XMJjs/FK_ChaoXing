@@ -20,11 +20,12 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = (
     ".env.example", ".gitignore", "app.py", "serve.py", "main.py", "setup.py",
+    "homework_cli.py",
     "gunicorn.conf.py", "requirements.txt", "pyproject.toml", "Dockerfile",
     "config_template.ini", "install.sh", "start.sh", "stop.sh", "status.sh",
     "logs.sh", "LICENSE", "VERSION", "README.md", "RELEASE_WEB.md", "CHANGELOG.md",
 )
-DIRECTORIES = ("api", "webapp", "resource", "deploy", "scripts", "tests")
+DIRECTORIES = ("api", "webapp", "resource", "deploy", "docs", "scripts", "tests")
 FORBIDDEN_PARTS = {"__pycache__", ".git", "venv", "var", "build", "dist", "verification"}
 FORBIDDEN_NAMES = {".env", "config.ini", "cookies.txt", "cache.json"}
 
@@ -102,6 +103,12 @@ def main():
     assert (extracted / "resource/font_map_table.json").stat().st_size > 0
     assert (extracted / "webapp/templates/settings.html").is_file()
     assert (extracted / "webapp/static/app.js").is_file()
+    # 作业答题由 Web 后台起子进程调用仓库根目录的 homework_cli.py，缺了它作业功能直接失效
+    assert (extracted / "homework_cli.py").is_file(), "release must contain homework_cli.py"
+    assert (extracted / "webapp/homework_runner.py").is_file()
+    assert (extracted / "webapp/templates/homework.html").is_file()
+    assert (extracted / "webapp/static/homework.js").is_file()
+    assert (extracted / "docs/HOMEWORK.md").is_file()
     env = {key: value for key, value in os.environ.items() if not key.startswith("CHAOXING_") and key != "PYTHONPATH"}
     env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "CHAOXING_DATA_DIR": str(evidence / "test-data")})
     validation_dependencies = ROOT / "verification/web-release/runtime-deps"
@@ -115,7 +122,10 @@ def main():
         "commands": [],
     }
     for command in (
-        [sys.executable, "-X", "utf8", "-m", "compileall", "-q", "main.py", "app.py", "serve.py", "api", "webapp", "tests"],
+        [sys.executable, "-X", "utf8", "-m", "compileall", "-q", "main.py", "app.py", "serve.py",
+         "homework_cli.py", "api", "webapp", "tests"],
+        # 打包体里必须能真正 import 作业链路（不只是文件存在）
+        [sys.executable, "-X", "utf8", "homework_cli.py", "--help"],
         [sys.executable, "-X", "utf8", "-m", "unittest", "discover", "-s", "tests", "-v"],
     ):
         result = run(command, extracted, env)
@@ -168,9 +178,16 @@ def main():
                 assert response.status == 200 and "任务总览" in dashboard and "/login" not in response.url
             with opener.open(base + "/static/app.css", timeout=5) as response:
                 assert response.status == 200 and len(response.read()) > 0
+            # 作业答题页必须能在发布包里打开（曾因漏打包 homework_cli.py 而失效）
+            with opener.open(base + "/homework", timeout=5) as response:
+                homework_html = response.read().decode()
+                assert response.status == 200 and "作业自动答题" in homework_html
+            with opener.open(base + "/static/homework.js", timeout=5) as response:
+                assert response.status == 200 and len(response.read()) > 0
             report["http_smoke"] = {
                 "command": [sys.executable, "-X", "utf8", "serve.py"],
                 "healthz": health, "admin_login": "passed", "static_assets": "passed",
+                "homework_page": "passed",
                 "scheduler": "loaded; no live scheduled tasks configured",
             }
         finally:

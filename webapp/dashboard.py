@@ -293,8 +293,10 @@ def start_task():
 def _create_task(db, profile, snapshot, environment_id, log_dir):
     busy = active_profile_task(db, profile["id"])
     if busy:
+        # 课程任务与作业任务共用同一把「每个配置档案一个活动运行体」的锁
+        kind = "作业任务" if busy.get("kind") == "homework" else "任务"
         flash(
-            f"配置“{profile['name']}”已有活动任务 #{busy['id']}，请等待任务结束后再启动",
+            f"配置“{profile['name']}”已有活动{kind} #{busy['id']}，请等待任务结束后再启动",
             "error",
         )
         return None, None

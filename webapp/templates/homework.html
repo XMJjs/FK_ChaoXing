@@ -1,0 +1,134 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import icon, state %}
+{% block title %}作业自动答题 · 学习任务台{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <h1>作业自动答题</h1>
+    <p>拉取作业列表 → 题库作答 → 保存或提交。默认「仅保存」，确认解析无误后再提交。</p>
+  </div>
+  <div class="profile-actions">
+    <a class="btn ghost" href="{{ url_for('dashboard.index') }}">返回任务总览</a>
+  </div>
+</header>
+
+<div id="homework-app"
+     data-csrf="{{ csrf_token }}"
+     data-enabled="{{ 1 if homework_enabled else 0 }}"
+     data-active-job="{{ active_job_id or '' }}"
+     data-job-url="{{ url_for('homework.create_job') }}"
+     data-profiles='{{ profiles|map(attribute="id")|list|tojson }}'>
+
+  {% if not homework_enabled %}
+  <section class="section hw-disabled">
+    <div class="section-head">
+      <div>
+        <h2>作业答题已暂停</h2>
+        <p>当前配置关闭了「启用作业答题」，本页只能查询列表、不能作答。</p>
+        <p class="muted">要恢复作答：到「任务配置 → 作业自动答题」打开开关并保存。</p>
+      </div>
+      <div class="hw-actions">
+        <a class="btn primary" href="{{ url_for('dashboard.settings') }}#homework">去启用</a>
+      </div>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <h2>1. 选择配置并拉取作业</h2>
+        <p>使用所选配置的账号登录学习通；只读取作业列表，不会改动任何作业。</p>
+      </div>
+    </div>
+    <form class="hw-toolbar" id="hw-list-form">
+      <label class="hw-field">配置档案
+        <select name="profile_id" aria-label="配置档案">
+          {% for profile in profiles %}
+          <option value="{{ profile.id }}" {% if profile.is_active %}selected{% endif %}>{{ profile.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <button class="btn primary" type="submit" data-hw-action="list">{{ icon('search') }}拉取作业列表</button>
+      <span class="muted" id="hw-list-status">尚未拉取</span>
+    </form>
+    {% if not profiles %}
+    <div class="empty">还没有可用配置，请先到<a href="{{ url_for('dashboard.settings') }}">任务配置</a>填写账号密码并保存。</div>
+    {% endif %}
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <h2>2. 选择作业并作答</h2>
+        <p>「解析自检」只抓题并统计题库覆盖率，不写入学习通；确认后再选保存或提交。</p>
+      </div>
+      <div class="hw-actions">
+        <button class="btn ghost" type="button" data-hw-action="dry" disabled>解析自检</button>
+        <button class="btn ghost" type="button" data-hw-action="save" disabled>仅保存</button>
+        <button class="btn danger" type="button" data-hw-action="submit" disabled
+                data-confirm="确认提交所选作业到学习通？提交后学生端会记录成绩。">直接提交</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="hw-check"><input type="checkbox" id="hw-check-all" aria-label="全选"></th>
+            <th>课程</th><th>作业</th><th>截止时间</th><th>状态</th>
+          </tr>
+        </thead>
+        <tbody id="hw-rows">
+          <tr><td colspan="5"><div class="empty">点击上方「拉取作业列表」后显示</div></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <div>
+        <h2>3. 执行结果</h2>
+        <p><span id="hw-job-status" class="muted">空闲</span> <span id="hw-job-actions"></span></p>
+      </div>
+    </div>
+    <div class="hw-result" id="hw-result">
+      <div class="empty">尚无执行结果</div>
+    </div>
+    <details class="hw-log-wrap">
+      <summary>查看运行日志</summary>
+      <pre class="hw-log" id="hw-log">（暂无日志）</pre>
+    </details>
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <div><h2>最近作业任务</h2><p>仅保留最近 10 次，日志可在任务结束后查看</p></div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>任务</th><th>类型</th><th>状态</th><th>创建时间</th><th>结束时间</th><th>操作</th></tr></thead>
+        <tbody>
+          {% for job in jobs %}
+          <tr>
+            <td>#{{ job.id }}</td>
+            <td>{{ '拉取列表' if job.action == 'list' else '作答' }}</td>
+            <td>{{ state(job.status) }}</td>
+            <td class="mono">{{ job.created_at|beijing_time }}</td>
+            <td class="mono">{{ job.finished_at|beijing_time }}</td>
+            <td class="hw-row-actions">
+              {% if job.status in ['queued', 'running', 'stopping'] %}
+              <button class="text-button danger-text" type="button" data-hw-stop="{{ job.id }}">停止</button>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6"><div class="empty">暂无作业任务</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+<script src="{{ url_for('static', filename='homework.js') }}" defer></script>
+{% endblock %}

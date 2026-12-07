@@ -215,12 +215,40 @@ def execute(sql, params=()):
     return cursor
 
 
-def active_profile_task(db, profile_id):
-    return db.execute(
+def active_profile_run(db=None, profile_id=None):
+    """同一配置档案下只允许一个活动运行体（课程任务 or 作业任务）。
+
+    课程任务写 ``tasks``，作业任务写 ``homework_jobs``；两边共用这一把锁，
+    否则同一账号的课程任务与作业任务会并行登录学习通、互相踩会话与限流。
+    返回 ``{"kind": "task"|"homework", "id": int, "status": str}`` 或 None。
+    """
+    if profile_id is None:
+        return None
+    db = db if db is not None else get_db()
+    row = db.execute(
         "SELECT id,status FROM tasks WHERE profile_id=? "
         "AND status IN ('queued','running','stopping') ORDER BY id LIMIT 1",
         (profile_id,),
     ).fetchone()
+    if row:
+        return {"kind": "task", "id": row["id"], "status": row["status"]}
+    try:
+        row = db.execute(
+            "SELECT id,status FROM homework_jobs WHERE profile_id=? "
+            "AND status IN ('queued','running','stopping') ORDER BY id LIMIT 1",
+            (profile_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        # 尚未建 homework_jobs（老库/未访问过作业页）时视为无冲突
+        return None
+    if row:
+        return {"kind": "homework", "id": row["id"], "status": row["status"]}
+    return None
+
+
+def active_profile_task(db, profile_id):
+    """向后兼容：只关心「是否被占用」的调用方继续用这个名字。"""
+    return active_profile_run(db, profile_id)
 
 
 def audit(action, target_type, target_id=None, detail=None, actor_user_id=None, ip_address=None):

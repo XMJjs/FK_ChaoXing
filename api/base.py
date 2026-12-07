@@ -19,8 +19,9 @@ from requests.adapters import HTTPAdapter
 from tenacity import retry, stop_after_attempt, wait_fixed, retry_if_exception
 from tqdm import tqdm
 
-from api.answer import Tiku, TikuManual
+from api.answer import AI, Tiku, TikuFallback, TikuManual
 from api.answer_check import check_judgement, cut
+from api.vision import choice_letters
 from api.cipher import AESCipher
 from api.config import GlobalConst as gc
 import os
@@ -104,6 +105,57 @@ def _build_reading_answer(children: list[dict]) -> str:
             answer = editor_html(answer)
         items[child["item_id"]] = {"type": int(code), "answer": answer}
     return json.dumps([items], ensure_ascii=False, separators=(",", ":"))
+
+
+def match_reading_child_answer(question: dict, response, true_list=None, false_list=None) -> str:
+    """阅读子题落位（章节测验与作业链路共用）。
+
+    子题按 ``type`` 分派：填空按空数切分、单选/多选走整段选项匹配、判断走 true/false。
+    """
+    kind = question["type"]
+    if kind == "completion":
+        count = question.get("blank_count")
+        if count is None:
+            return response.strip() if isinstance(response, str) else ""
+        blanks = split_completion_answer(response, expected_count=count)
+        return "\n".join(blanks) if len(blanks) == count else ""
+    if not isinstance(response, str) or not response.strip():
+        return ""
+    if kind in {"single", "multiple"}:
+        if question.get("content_parts"):
+            letters = choice_letters(question, response)
+            if letters or question.get("has_image_options"):
+                return letters
+        letters = match_multiple_answer(response, question["options"])
+        return letters if len(letters) >= (2 if kind == "multiple" else 1) and (
+            kind != "single" or len(letters) == 1
+        ) else ""
+    if kind == "judgement":
+        verdict = check_judgement(response, true_list or [], false_list or [])
+        return {0: "false", 1: "true"}.get(verdict, "")
+    return response.strip()
+
+
+def expand_answerable_questions(questions: list[dict]) -> list[dict]:
+    """把阅读父题展开成「可作答的小题」列表；普通题原样保留。
+
+    作业/测验链路都按这个列表查题库、算覆盖率；父题的答案在提交时按 ``item_id``
+    聚合（见 ``_build_reading_answer``）。
+    """
+    answerable: list[dict] = []
+    for question in questions:
+        if question.get("type") == "reading":
+            answerable.extend(question.get("children") or [])
+        else:
+            answerable.append(question)
+    return answerable
+
+
+def unsupported_question_types(questions: list[dict]) -> list[str]:
+    """返回无法安全作答的题型（阅读题组无法识别、嵌套题组、未知题型）。"""
+    unsupported = {"reading_unsupported", "grouped", "unknown"}
+    return [question["type"] for question in questions
+            if question.get("type") in unsupported]
 
 
 def build_work_submit_form(form_data: dict) -> dict:
@@ -1212,8 +1264,7 @@ class Chaoxing:
             logger.warning("平台返回的是阅读理解回顾页，没有可填写的答题表单，未请求题库或提交答案")
             return StudyResult.ERROR
 
-        unsupported_types = {"reading_unsupported", "grouped", "unknown"}
-        unsupported = [q["type"] for q in questions["questions"] if q["type"] in unsupported_types]
+        unsupported = unsupported_question_types(questions["questions"])
         if unsupported:
             logger.warning(
                 "本节测验含不支持的结构（无法识别的阅读题组 {}，其他嵌套题组 {}，未知题型 {}），"
@@ -1227,14 +1278,14 @@ class Chaoxing:
         _ORIGIN_HTML_CONTENT = final_resp.text  # 用于配合输出网页源码, 帮助修复#391错误
 
         # 搜题
-        answerable = [
-            item
-            for question in questions["questions"]
-            for item in (question["children"] if question["type"] == "reading" else [question])
-        ]
+        answerable = expand_answerable_questions(questions["questions"])
         total_questions = len(answerable)
         found_answers = 0
         missing_reading = False
+        missing_ai_or_image = False
+        uses_ai = isinstance(self.tiku, AI) or (
+            isinstance(self.tiku, TikuFallback) and any(isinstance(p, AI) for p in self.tiku.providers)
+        )
         query_delay = self.kwargs.get("query_delay", 0)
         answers = self.tiku.query_all(answerable, query_delay=query_delay)
 
@@ -1248,6 +1299,13 @@ class Chaoxing:
             answers = answers[:total_questions]
 
         for q, res in zip(answerable, answers):
+            if q.get("content_parts"):
+                answer = self._match_reading_answer(q, res)
+                q["answerField"][f"answer{q['id']}"] = answer
+                q[f"answerSource{q['id']}"] = "cover" if answer else "empty"
+                found_answers += bool(answer)
+                missing_ai_or_image |= not answer
+                continue
             if "item_id" in q:
                 answer = self._match_reading_answer(q, res)
                 q["answerField"][f"answer{q['id']}"] = answer
@@ -1255,13 +1313,17 @@ class Chaoxing:
                     found_answers += 1
                 else:
                     missing_reading = True
+                    missing_ai_or_image |= uses_ai
                 continue
             logger.debug(f"当前题目信息 -> {q}")
             answer = ""
             if not res:
-                # 随机答题
-                answer = random_answer(q["options"], q["type"])
-                q[f'answerSource{q["id"]}'] = "random"
+                if uses_ai:
+                    missing_ai_or_image = True
+                    q[f'answerSource{q["id"]}'] = "empty"
+                else:
+                    answer = random_answer(q["options"], q["type"])
+                    q[f'answerSource{q["id"]}'] = "random"
             else:
                 # 根据响应结果选择答案
                 if q["type"] == "multiple":
@@ -1289,9 +1351,13 @@ class Chaoxing:
                     answer = res
 
                 if not answer:  # 检查 answer 是否为空
-                    logger.warning(f"找到答案但答案未能匹配 -> {res}\t随机选择答案")
-                    answer = random_answer(q["options"], q["type"])  # 如果为空，则随机选择答案
-                    q[f'answerSource{q["id"]}'] = "random"
+                    if uses_ai:
+                        missing_ai_or_image = True
+                        q[f'answerSource{q["id"]}'] = "empty"
+                    else:
+                        logger.warning(f"找到答案但答案未能匹配 -> {res}\t随机选择答案")
+                        answer = random_answer(q["options"], q["type"])
+                        q[f'answerSource{q["id"]}'] = "random"
                 else:
                     logger.info(f"成功获取到答案：{answer}")
                     q[f'answerSource{q["id"]}'] = "cover"
@@ -1299,6 +1365,9 @@ class Chaoxing:
             # 填充答案
             q["answerField"][f'answer{q["id"]}'] = answer
             logger.info(f'{q["title"]} 填写答案为 {answer}')
+        if missing_ai_or_image and not found_answers:
+            logger.warning("AI 或图片题未取得有效答案，未保存或提交答案")
+            return StudyResult.ERROR
         cover_rate = (found_answers / total_questions) * 100
         logger.info(f"章节检测题库覆盖率： {cover_rate:.0f}%")
         # 提交模式  现在与题库绑定,留空直接提交, 1保存但不提交
@@ -1310,7 +1379,10 @@ class Chaoxing:
                     getattr(self.tiku, 'providers', [])))
         )
         save_requested = self.tiku.get_submit_params() == "1"
-        if missing_reading:
+        if missing_ai_or_image:
+            logger.info("部分 AI 或图片题未答，只保存答题进度")
+            questions["pyFlag"] = "1"
+        elif missing_reading:
             logger.info("部分阅读理解小题没有匹配到答案，只保存答题进度")
             questions["pyFlag"] = "1"
         elif save_requested:
@@ -1362,22 +1434,11 @@ class Chaoxing:
         return StudyResult.ERROR if missing_reading and not save_requested else StudyResult.SUCCESS
 
     def _match_reading_answer(self, question: dict, response) -> str:
-        kind = question["type"]
-        if kind == "completion":
-            count = question["blank_count"]
-            blanks = split_completion_answer(response, expected_count=count)
-            return "\n".join(blanks) if len(blanks) == count else ""
-        if not isinstance(response, str) or not response.strip():
-            return ""
-        if kind in {"single", "multiple"}:
-            letters = match_multiple_answer(response, question["options"])
-            return letters if len(letters) >= (2 if kind == "multiple" else 1) and (
-                kind != "single" or len(letters) == 1
-            ) else ""
-        if kind == "judgement":
-            verdict = check_judgement(response, self.tiku.true_list, self.tiku.false_list)
-            return {0: "false", 1: "true"}.get(verdict, "")
-        return response.strip()
+        return match_reading_child_answer(
+            question, response,
+            getattr(self.tiku, "true_list", []) if self.tiku is not None else [],
+            getattr(self.tiku, "false_list", []) if self.tiku is not None else [],
+        )
 
     def study_read(self, _course, _job, _job_info) -> StudyResult:
         """

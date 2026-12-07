@@ -14,11 +14,20 @@ from typing import Optional
 
 import httpx
 import requests
-from openai import OpenAI
 from urllib3 import disable_warnings, exceptions
 
 from api.answer_check import check_answer
 from api.logger import logger
+from api.vision import AI_PROTOCOLS, answer_instructions, choice_letters, encode_content, parse_ai_answer, request_ai
+
+
+def _valid_answer(answer, question, provider):
+    if question.get("content_parts") and question["type"] in {"single", "multiple"}:
+        if choice_letters(question, answer):
+            return True
+        if question.get("has_image_options"):
+            return False
+    return check_answer(answer, question["type"], provider)
 
 # 关闭警告
 disable_warnings(exceptions.InsecureRequestWarning)
@@ -241,7 +250,7 @@ class Tiku(ABC):
 
         # 先过缓存
         cache_dao = CacheDAO()
-        answer = cache_dao.get_cache(q_info['title'])
+        answer = None if q_info.get("content_parts") else cache_dao.get_cache(q_info['title'])
         if answer:
             logger.info(f"从缓存中获取答案：{q_info['title']} -> {answer}")
             return answer.strip()
@@ -250,8 +259,9 @@ class Tiku(ABC):
             if answer:
                 answer = answer.strip()
                 logger.info(f"从{self.name}获取答案：{q_info['title']} -> {answer}")
-                if check_answer(answer, q_info['type'], self):
-                    cache_dao.add_cache(q_info['title'], answer)
+                if _valid_answer(answer, q_info, self):
+                    if not q_info.get("content_parts"):
+                        cache_dao.add_cache(q_info['title'], answer)
                     return answer
                 else:
                     logger.info(f"从{self.name}获取到的答案类型与题目类型不符，已舍弃")
@@ -276,7 +286,7 @@ class Tiku(ABC):
             if not self._is_manual_mode:
                 logger.debug(f"处理后标题：{q['title']}")
 
-            answer = cache_dao.get_cache(q['title'])
+            answer = None if q.get("content_parts") else cache_dao.get_cache(q['title'])
             if answer:
                 logger.info(f"从缓存中获取答案：{q['title']} -> {answer}")
                 results[idx] = answer.strip()
@@ -304,8 +314,9 @@ class Tiku(ABC):
             if ans:
                 ans = ans.strip()
                 logger.info(f"从{self.name}获取答案：{q_info['title']} -> {ans}")
-                if check_answer(ans, q_info['type'], self):
-                    cache_dao.add_cache(q_info['title'], ans)
+                if _valid_answer(ans, q_info, self):
+                    if not q_info.get("content_parts"):
+                        cache_dao.add_cache(q_info['title'], ans)
                     results[idx] = ans
                 else:
                     logger.info(f"从{self.name}获取到的答案类型与题目类型不符，已舍弃")
@@ -483,7 +494,7 @@ class TikuFallback(Tiku):
                 continue
 
             # 若当前题库返回答案但类型不符，则继续回退。
-            if check_answer(answer, q_info['type'], provider):
+            if _valid_answer(answer, q_info, provider):
                 logger.info(f'{provider.name} 命中答案')
                 return answer
 
@@ -793,7 +804,8 @@ class TikuLike(Tiku):
         q_info_map = {"single": "【单选题】", "multiple": "【多选题】", "completion": "【填空题】", "judgement": "【判断题】"}
         q_info_prefix = q_info_map.get(q_info['type'], "【其他类型题目】")
         options = ', '.join(q_info['options']) if isinstance(q_info['options'], list) else q_info['options']
-        question = f"{q_info_prefix}{q_info['title']}\n"
+        title = q_info.get("legacy_image_title", q_info["title"])
+        question = f"{q_info_prefix}{title}\n"
 
         if q_info['type'] in ['single', 'multiple']:
             question += f"选项为: {options}\n"
@@ -1143,18 +1155,14 @@ class AI(Tiku):
         self.name = 'AI大模型答题'
         self.last_request_time = None
         self._lock = threading.Lock()
+        self._protocols = {}
+        self.vision_enabled = False
 
     def _is_deepseek_v4(self) -> bool:
         return (
                 'api.deepseek.com' in (self.endpoint or '').lower()
                 and (self.model or '').lower().startswith('deepseek-v4')
         )
-
-    def _completion_kwargs(self, **kwargs):
-        if self._is_deepseek_v4():
-            # DeepSeek V4 defaults to thinking mode, which can leave message.content empty.
-            kwargs['extra_body'] = {'thinking': {'type': 'disabled'}}
-        return kwargs
 
     def _wait_for_interval(self):
         if self.last_request_time:
@@ -1166,109 +1174,56 @@ class AI(Tiku):
 
     def _query(self, q_info: dict):
         with self._lock:
-            return self._query_locked(q_info)
+            return self._answer_question(q_info)
 
-    def _query_locked(self, q_info: dict):
-        def remove_md_json_wrapper(md_str):
-            # 使用正则表达式匹配Markdown代码块并提取内容
-            pattern = r'^\s*```(?:json)?\s*(.*?)\s*```\s*$'
-            match = re.search(pattern, md_str, re.DOTALL)
-            return match.group(1).strip() if match else md_str.strip()
-
-        if self.http_proxy:
-            proxy = self.http_proxy
-            httpx_client = httpx.Client(proxy=proxy)
-            client = OpenAI(http_client=httpx_client, base_url=self.endpoint, api_key=self.key)
-        else:
-            client = OpenAI(base_url=self.endpoint, api_key=self.key)
-        # 去除选项字母，防止大模型直接输出字母而非内容
-        options_list = q_info['options'].split('\n')
-        cleaned_options = [re.sub(r"^[A-Z]\s*", "", option) for option in options_list]
-        options = "\n".join(cleaned_options)
-        # 判断题目类型
-        self._wait_for_interval()
-        self.last_request_time = time.time()
-        if q_info['type'] == "single":
-            completion = client.chat.completions.create(**self._completion_kwargs(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "本题为单选题，你只能选择一个选项，请根据题目和选项回答问题，以json格式输出正确的选项内容，示例回答：{\"Answer\": [\"答案\"]}。除此之外不要输出任何多余的内容，也不要使用MD语法。如果你使用了互联网搜索，也请不要返回搜索的结果和参考资料"
-                    },
-                    {
-                        "role": "user",
-                        "content": f"题目：{q_info['title']}\n选项：{options}"
-                    }
-                ]
-            ))
-        elif q_info['type'] == 'multiple':
-            completion = client.chat.completions.create(**self._completion_kwargs(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "本题为多选题，你必须选择两个或以上选项，请根据题目和选项回答问题，以json格式输出正确的选项内容，示例回答：{\"Answer\": [\"答案1\",\n\"答案2\",\n\"答案3\"]}。除此之外不要输出任何多余的内容，也不要使用MD语法。如果你使用了互联网搜索，也请不要返回搜索的结果和参考资料"
-                    },
-                    {
-                        "role": "user",
-                        "content": f"题目：{q_info['title']}\n选项：{options}"
-                    }
-                ]
-            ))
-        elif q_info['type'] == 'completion':
-            completion = client.chat.completions.create(**self._completion_kwargs(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "本题为填空题，你必须根据语境和相关知识填入合适的内容，请根据题目回答问题，以json格式输出正确的答案，示例回答：{\"Answer\": [\"答案\"]}。除此之外不要输出任何多余的内容，也不要使用MD语法。如果你使用了互联网搜索，也请不要返回搜索的结果和参考资料"
-                    },
-                    {
-                        "role": "user",
-                        "content": f"题目：{q_info['title']}"
-                    }
-                ]
-            ))
-        elif q_info['type'] == 'judgement':
-            completion = client.chat.completions.create(**self._completion_kwargs(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "本题为判断题，你只能回答正确或者错误，请根据题目回答问题，以json格式输出正确的答案，示例回答：{\"Answer\": [\"正确\"]}。除此之外不要输出任何多余的内容，也不要使用MD语法。如果你使用了互联网搜索，也请不要返回搜索的结果和参考资料"
-                    },
-                    {
-                        "role": "user",
-                        "content": f"题目：{q_info['title']}"
-                    }
-                ]
-            ))
-        else:
-            completion = client.chat.completions.create(**self._completion_kwargs(
-                model=self.model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "本题为简答题，你必须根据语境和相关知识填入合适的内容，请根据题目回答问题，以json格式输出正确的答案，示例回答：{\"Answer\": [\"这是我的答案\"]}。除此之外不要输出任何多余的内容，也不要使用MD语法。如果你使用了互联网搜索，也请不要返回搜索的结果和参考资料"
-                    },
-                    {
-                        "role": "user",
-                        "content": f"题目：{q_info['title']}"
-                    }
-                ]
-            ))
-
-        try:
-            response = json.loads(remove_md_json_wrapper(completion.choices[0].message.content))
-            answer = response['Answer']
-            # 兼容部分模型把 Answer 直接返回为字符串的情况，避免逐字符拼接。
-            if isinstance(answer, (list, tuple)):
-                return "\n".join(str(item) for item in answer).strip()
-            return str(answer).strip()
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-            logger.error("无法解析大模型输出内容")
+    def _answer_question(self, question):
+        parts = question.get("content_parts")
+        has_images = bool(parts)
+        if has_images and not self.vision_enabled:
+            logger.warning("图片题未答：AI 图片识别未启用")
             return None
+        if has_images and question["type"] in {"single", "multiple"} and not question["image_choice_labels"]:
+            logger.warning("图片题未答：无法识别选项字母")
+            return None
+        if not parts:
+            options = "\n".join(re.sub(r"^[A-Z]\s*", "", item) for item in question["options"].splitlines())
+            parts = [("text", f"题目：{question['title']}\n选项：{options}")]
+        try:
+            content = encode_content(parts)
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("图片题未答：图片无法读取或超出限制（{}）", type(exc).__name__)
+            return None
+        return self._detect_protocol(content, answer_instructions(question, has_images),
+                                     lambda text: parse_ai_answer(text, question, has_images), has_images)
+
+    def _detect_protocol(self, content, instructions, parse, has_images):
+        cached = self._protocols.get(has_images)
+        protocols = (cached, *(p for p in AI_PROTOCOLS if p != cached)) if cached else AI_PROTOCOLS
+        failures = []
+        extra = {"thinking": {"type": "disabled"}} if self._is_deepseek_v4() else None
+        try:
+            with httpx.Client(proxy=self.http_proxy or None, follow_redirects=False, timeout=45) as client:
+                for protocol in protocols:
+                    self._wait_for_interval()
+                    self.last_request_time = time.time()
+                    try:
+                        text = request_ai(client, self.endpoint, self.key, self.model,
+                                          protocol, instructions, content, extra=extra)
+                        result = parse(text)
+                        if result:
+                            self._protocols[has_images] = protocol
+                            return result
+                        reason = "未返回有效答案"
+                    except httpx.HTTPStatusError as exc:
+                        reason = f"HTTP {exc.response.status_code}"
+                    except (httpx.HTTPError, AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+                        reason = type(exc).__name__
+                    failures.append(f"{protocol}: {reason}")
+        except (httpx.HTTPError, ValueError) as exc:
+            failures.append(type(exc).__name__)
+        self._protocols.pop(has_images, None)
+        logger.error("AI 请求失败，未获得有效答案（{}）", "；".join(failures))
+        return None
 
     def _init_tiku(self):
         self.endpoint = self._conf['endpoint']
@@ -1276,54 +1231,14 @@ class AI(Tiku):
         self.model = self._conf['model']
         self.http_proxy = self._conf['http_proxy']
         self.min_interval_seconds = int(self._conf['min_interval_seconds'])
+        self.vision_enabled = str(self._conf.get("ai_vision", "false")).lower() == "true"
 
     def check_llm_connection(self) -> bool:
-        """
-        检查大模型连接是否可用
-        发送一个简单的测试请求来验证 API 配置
-        """
         with self._lock:
-            logger.info(f'正在检查 {self.name} 连接...')
-            try:
-                # 初始化客户端
-                if self.http_proxy:
-                    httpx_client = httpx.Client(proxy=self.http_proxy)
-                    client = OpenAI(http_client=httpx_client, base_url=self.endpoint, api_key=self.key)
-                else:
-                    client = OpenAI(base_url=self.endpoint, api_key=self.key)
-
-                # 限流等待
-                self._wait_for_interval()
-                self.last_request_time = time.time()
-
-                # 发送测试请求
-                completion = client.chat.completions.create(**self._completion_kwargs(
-                    model=self.model,
-                    messages=[
-                        {
-                            'role': 'user',
-                            'content': '你好，请回答：1+1 等于几？只回答数字。'
-                        }
-                    ],
-                    max_tokens=200  # 增大以支持可能返回的 reasoning_content
-                ))
-
-                # 统一检查响应
-                if completion.choices:
-                    msg = completion.choices[0].message
-                    if msg.content or getattr(msg, 'reasoning_content', None):
-                        logger.info(f'{self.name} 连接检查成功')
-                        return True
-
-                logger.error(f'{self.name} 连接检查失败：未收到响应')
-                return False
-
-            except Exception as e:
-                logger.error(
-                    f'{self.name} 连接检查失败：{type(e).__name__}: {e}; '
-                    f'endpoint={self.endpoint!r}, model={self.model!r}, proxy={bool(self.http_proxy)}'
-                )
-                return False
+            return bool(self._detect_protocol(
+                [{"type": "input_text", "text": "What is 1 + 1?"}],
+                "Reply with one digit.", lambda text: text.strip() if isinstance(text, str) else "", False,
+            ))
 
 class SiliconFlow(Tiku):
 

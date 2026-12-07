@@ -6,11 +6,11 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[('resource', 'resource'), ('solo_config_template.ini', '.')],
-    hiddenimports=['tkinter'],
+    hiddenimports=['tkinter', 'homework_cli', 'api.homework', 'api.ocs_matcher', 'api.ocs_match'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['flask', 'webapp'],
+    excludes=['flask', 'webapp', 'matplotlib', 'numpy', 'scipy', 'pandas'],
     noarchive=False,
     optimize=0,
 )

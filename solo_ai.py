@@ -15,6 +15,7 @@ TIKU_DEFAULTS = {
     "key": "",
     "model": "",
     "http_proxy": "",
+    "ai_vision": "false",
     "min_interval_seconds": "3",
     "siliconflow_endpoint": "https://api.siliconflow.cn/v1/chat/completions",
     "siliconflow_key": "",
@@ -22,7 +23,7 @@ TIKU_DEFAULTS = {
     "true_list": "正确,对,√,是",
     "false_list": "错误,错,×,否,不对,不正确",
 }
-TIKU_BOOLEANS = {"check_llm_connection", "submit"}
+TIKU_BOOLEANS = {"check_llm_connection", "submit", "ai_vision"}
 PROVIDER_CHOICES = (
     "关闭",
     "AI",
@@ -77,7 +78,7 @@ def validate_ai_config(config):
             if not config.get(prefix + key, "").strip():
                 raise ValueError(f"请填写 {provider} 的{label}。")
     if "AI" in providers:
-        if urlsplit(config["endpoint"]).path.rstrip("/").endswith("/chat/completions"):
-            raise ValueError("AI Endpoint 请填写基础地址（通常以 /v1 结尾），不要包含 /chat/completions。")
+        if urlsplit(config["endpoint"]).path.rstrip("/").endswith(("/chat/completions", "/responses", "/messages")):
+            raise ValueError("AI Endpoint 请填写基础地址（通常以 /v1 结尾），不要包含具体接口路径。")
         if config.get("http_proxy", "").strip():
             validate_url("http_proxy", "HTTP 代理")

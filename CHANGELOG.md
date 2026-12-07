@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+- Add homework auto-answering: a standalone `api/homework.py` protocol/runner layer, a shared `homework_cli.py` entry (also exposed as `solo.py --solo-homework`), a Web page at `/homework` with `homework_jobs` background runner, and a new「作业答题」tab in the Windows desktop assistant. Defaults to save-only; submitting requires an explicit switch, and answers are matched by the ported OCS matcher (`api/ocs_match`).
+- Homework jobs now share the per-profile activity lock with course tasks, so one account cannot run a study task and a homework job at the same time.
+- Image questions are handled explicitly: `<img>` is no longer written into the bank query text, image-only options are marked `[图片]`, and text answers are never guessed against multiple image options (letter answers still resolve by position).
+- Optional AI vision sends interleaved text and image attachments for homework and chapter quizzes. It detects Responses, Chat Completions, or Anthropic Messages and leaves unanswered image questions blank without automatic submission.
+- Web release packaging now includes `homework_cli.py` and `docs/`, and the packaged tree is verified by running `homework_cli.py --help`.
+- Homework now handles reading-comprehension groups: children are expanded and queried with passage context, coverage is counted per sub-question, and the parent answer is packed by `item_id` when submitting. Query failures, unsupported group structures and zero-hit batches no longer write an empty draft, and reading questions with missing answers are saved but never auto-submitted.
+- Stopping a homework job keeps the profile occupied (`stopping`) until the whole process tree has exited, then writes the terminal state and cleans temporary files.
+- The Windows desktop assistant shares one run slot between course tasks and homework jobs, claimed before the worker thread starts.
 - Added a queue for manually requested runs, with pause, resume, defer and cancel controls, plus an administrator-wide view.
 - Keep manually enabled queues active through successful launches and missed Beijing-time windows until paused or removed.
 - Redesign the responsive WebUI workspace, task records, queue, settings, account forms and administration.
