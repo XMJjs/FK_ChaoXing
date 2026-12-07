@@ -59,7 +59,7 @@ def check_update(edition, *, transport=None):
             raise ValueError
         name = f"chaoxing-webui-{tag}.zip" if edition == "web" else "ChaoxingSolo.exe"
         asset = next(item for item in release["assets"] if item["name"] == name and item["state"] == "uploaded")
-        label = re.fullmatch(r"Build ([1-9][0-9]{0,8})", asset.get("label") or "")
+        label = re.fullmatch(r"(?:Web ZIP / |Windows EXE / )?Build ([1-9][0-9]{0,8})", asset.get("label") or "")
         size = asset["size"]
         digest = re.fullmatch(r"sha256:([a-f0-9]{64})", asset.get("digest") or "")
         if not digest or type(size) is not int or not 0 < size <= MAX_SIZE:

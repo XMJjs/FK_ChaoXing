@@ -4,6 +4,13 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## [1.2.1] - 2026-12-07
+
+- Check for updates automatically in Web and Windows, verify downloads against GitHub's SHA-256 digest, and show release notes after an in-app update.
+- Add one-click installation to Windows and managed single-instance Web deployments, with active-task checks and rollback on startup failure. Manual downloads remain available.
+- Standardize release tags, package checksums and edition-specific asset labels. Update checks accept both legacy and descriptive build labels.
+- Upgrade from any v1.2.0 build manually once. Build 3 can find the newer tag, but its installer cannot verify the descriptive build labels.
+
 ## [1.2.0] - 2026-12-07
 
 - Mark homework answering as a test feature, clarify the save and submit actions, and show a risk warning before submission.

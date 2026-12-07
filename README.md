@@ -38,7 +38,7 @@
 3. 到「运行控制」启动任务。
 4. 作业：在「单人配置 → 作业自动答题」调好参数，切到「作业答题」标签页拉取并作答。
 
-更新前先退出程序，只替换 EXE。
+从 `v1.2.0` 升级到 `v1.2.1` 请先退出程序，手动替换 EXE，并保留本机 `config.ini`。新版支持后续一键更新。
 
 ## 开发教程
 
@@ -52,6 +52,8 @@ python -m unittest discover -s tests -v
 Web：执行 `python setup.py`，将 `.env` 的 `CHAOXING_HOST` 设为 `127.0.0.1`，再运行 `python serve.py`。
 
 Windows：用 `python solo.py` 调试；安装 PyInstaller 后，在 PowerShell 执行 `./build_windows.ps1`，产物位于 `dist/`。
+
+维护者参见[发布流程](docs/RELEASING.md)。
 
 ## 关于与使用须知
 
