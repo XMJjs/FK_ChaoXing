@@ -28,6 +28,8 @@ import sys
 import time
 from pathlib import Path
 
+from api.project_info import HOMEWORK_NOTICE, SUBMIT_WARNING
+
 from flask import (
     Blueprint,
     abort,
@@ -348,6 +350,8 @@ def index():
         jobs=jobs,
         active_job_id=active["id"] if active else None,
         homework_enabled=homework_enabled,
+        homework_notice=HOMEWORK_NOTICE,
+        submit_warning=SUBMIT_WARNING,
     )
 
 

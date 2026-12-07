@@ -18,7 +18,9 @@ chmod +x install.sh start.sh stop.sh status.sh logs.sh
 
 安装时设置管理员账号、密码和端口。默认通过 `http://服务器IP:8000` 访问，并在防火墙中放行所选端口。安装依赖需要网络；此包不是离线 Python 环境。服务通过 Waitress 运行，健康检查为 `/healthz`。
 
-在用户配置页配置账号或 Cookie，读取课程并选择任务；题库与 AI 设置沿用网页版现有配置。桌面版新增的专属 AI 标签页不属于本包。
+在用户配置页配置账号或 Cookie，读取课程并选择任务。答题来源可选「题库」「DeepSeek」「其他 AI 接入」。DeepSeek 只需填写官方 API Key；旧题库及自定义 AI 凭据仍可用。参见 [AI 接入指南](docs/AI_SETUP.md)。
+
+「关于」页显示当前版本和使用须知。作业自动答题仍是测试功能，默认仅保存；请复核后再提交。
 
 ## 时段与时区
 

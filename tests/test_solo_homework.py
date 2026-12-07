@@ -44,7 +44,7 @@ class DesktopHomeworkTests(unittest.TestCase):
     # ---- 基础 ----
     def test_tab_exists_and_starts_disabled(self):
         titles = [self.app.tabs.tab(tab, "text") for tab in self.app.tabs.tabs()]
-        self.assertIn("作业答题", titles)
+        self.assertIn("作业答题（测试）", titles)
         self.assertEqual(str(self.app.homework_refresh_button.cget("state")), "normal")
         for button in (self.app.homework_dry_button,
                        self.app.homework_save_button,

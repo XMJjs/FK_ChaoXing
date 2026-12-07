@@ -1,14 +1,11 @@
 {% extends 'base.html' %}
 {% from '_ui.html' import icon, state %}
-{% block title %}作业自动答题 · 学习任务台{% endblock %}
+{% block title %}作业自动答题（测试） · 学习任务台{% endblock %}
 {% block content %}
 <header class="page-head">
   <div>
-    <h1>作业自动答题</h1>
-    <p>拉取作业列表 → 题库作答 → 保存或提交。默认「仅保存」，确认解析无误后再提交。</p>
-  </div>
-  <div class="profile-actions">
-    <a class="btn ghost" href="{{ url_for('dashboard.index') }}">返回任务总览</a>
+    <div class="title-line"><h1>作业自动答题</h1><span class="test-label">测试</span></div>
+    <p>默认仅保存，不直接提交。</p>
   </div>
 </header>
 
@@ -18,17 +15,21 @@
      data-active-job="{{ active_job_id or '' }}"
      data-job-url="{{ url_for('homework.create_job') }}"
      data-profiles='{{ profiles|map(attribute="id")|list|tojson }}'>
+  <aside class="hw-notice" aria-label="测试功能风险提示">
+    {{ icon('alert') }}
+    <div><strong>答题结果请人工复核</strong>
+    <p>{{ homework_notice }} <a href="{{ url_for('dashboard.about') }}#disclaimer">查看使用须知</a></p></div>
+  </aside>
 
   {% if not homework_enabled %}
   <section class="section hw-disabled">
     <div class="section-head">
       <div>
         <h2>作业答题已暂停</h2>
-        <p>当前配置关闭了「启用作业答题」，本页只能查询列表、不能作答。</p>
-        <p class="muted">要恢复作答：到「任务配置 → 作业自动答题」打开开关并保存。</p>
+        <p>当前配置仅可查看作业列表。</p>
       </div>
       <div class="hw-actions">
-        <a class="btn primary" href="{{ url_for('dashboard.settings') }}#homework">去启用</a>
+        <a class="btn ghost" href="{{ url_for('dashboard.settings') }}#homework">{{ icon('settings') }}打开作业设置</a>
       </div>
     </div>
   </section>
@@ -37,8 +38,7 @@
   <section class="section">
     <div class="section-head">
       <div>
-        <h2>1. 选择配置并拉取作业</h2>
-        <p>使用所选配置的账号登录学习通；只读取作业列表，不会改动任何作业。</p>
+        <h2>{{ icon('search') }}读取作业</h2>
       </div>
     </div>
     <form class="hw-toolbar" id="hw-list-form">
@@ -50,7 +50,7 @@
         </select>
       </label>
       <button class="btn primary" type="submit" data-hw-action="list">{{ icon('search') }}拉取作业列表</button>
-      <span class="muted" id="hw-list-status">尚未拉取</span>
+      <span class="muted" id="hw-list-status" role="status">尚未拉取</span>
     </form>
     {% if not profiles %}
     <div class="empty">还没有可用配置，请先到<a href="{{ url_for('dashboard.settings') }}">任务配置</a>填写账号密码并保存。</div>
@@ -60,14 +60,14 @@
   <section class="section">
     <div class="section-head">
       <div>
-        <h2>2. 选择作业并作答</h2>
-        <p>「解析自检」只抓题并统计题库覆盖率，不写入学习通；确认后再选保存或提交。</p>
+        <h2>{{ icon('homework') }}作业列表</h2>
+        <p>解析自检不会写入答卷。</p>
       </div>
       <div class="hw-actions">
         <button class="btn ghost" type="button" data-hw-action="dry" disabled>解析自检</button>
         <button class="btn ghost" type="button" data-hw-action="save" disabled>仅保存</button>
         <button class="btn danger" type="button" data-hw-action="submit" disabled
-                data-confirm="确认提交所选作业到学习通？提交后学生端会记录成绩。">直接提交</button>
+                data-confirm="{{ submit_warning }}">直接提交</button>
       </div>
     </div>
     <div class="table-wrap">
@@ -88,8 +88,8 @@
   <section class="section">
     <div class="section-head">
       <div>
-        <h2>3. 执行结果</h2>
-        <p><span id="hw-job-status" class="muted">空闲</span> <span id="hw-job-actions"></span></p>
+        <h2>{{ icon('check') }}执行结果</h2>
+        <p><span id="hw-job-status" class="muted" role="status">空闲</span> <span id="hw-job-actions"></span></p>
       </div>
     </div>
     <div class="hw-result" id="hw-result">
@@ -103,7 +103,7 @@
 
   <section class="section">
     <div class="section-head">
-      <div><h2>最近作业任务</h2><p>仅保留最近 10 次，日志可在任务结束后查看</p></div>
+      <div><h2>{{ icon('clock') }}最近作业任务</h2><p>显示最近 10 次</p></div>
     </div>
     <div class="table-wrap">
       <table>

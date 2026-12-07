@@ -660,6 +660,7 @@ class HomeworkRunner:
         true_list = getattr(self.tiku, "true_list", []) if self.tiku is not None else []
         false_list = getattr(self.tiku, "false_list", []) if self.tiku is not None else []
         hit = 0
+        uses_ai = getattr(self.tiku, "uses_ai", False) is True
         for question, response in zip(answerable, raw_answers):
             qid = str(question.get("id", ""))
             is_child = "item_id" in question
@@ -678,7 +679,7 @@ class HomeworkRunner:
                 question[f"answerSource{qid}"] = "cover"
                 continue
 
-            if self.options.get("random_fill") and not is_child and not is_image:
+            if self.options.get("random_fill") and not (is_child or is_image or uses_ai):
                 from api.base import random_answer
 
                 filled = random_answer(question.get("options", ""), question.get("type", ""))
@@ -691,6 +692,8 @@ class HomeworkRunner:
 
             question["answerField"][f"answer{qid}"] = ""
             question[f"answerSource{qid}"] = "empty"
+            if uses_ai:
+                stats["missing_ai"] = True
             if is_image:
                 stats["missing_image"] += 1
                 stats["image_skipped"] += 1
@@ -753,9 +756,9 @@ class HomeworkRunner:
 
         cover_rate = hit / total
         allow_submit = self.options["submit"] if submit is None else bool(submit)
-        if stats.get("missing_reading") or stats.get("missing_image"):
+        if stats.get("missing_reading") or stats.get("missing_image") or stats.get("missing_ai"):
             allow_submit = False
-            logger.info("部分阅读理解或图片题没有匹配到答案，本次只保存不提交")
+            logger.info("部分 AI、阅读理解或图片题没有匹配到答案，本次只保存不提交")
         py_flag = HomeworkPlanner.decide_py_flag(
             cover_rate, float(self.options["cover_rate"]), allow_submit
         )

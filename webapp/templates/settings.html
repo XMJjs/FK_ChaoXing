@@ -7,7 +7,7 @@
 <div class="settings-layout">
 <nav class="settings-jumps" aria-label="配置分组">
   <strong>配置分组</strong>
-  {% for key, glyph, label in [('account','users','学习账户'),('execution','settings','执行参数'),('providers','book','题库服务'),('homework','homework','作业自动答题'),('notifications','info','完成通知'),('schedule','clock','运行时段')] %}
+  {% for key, glyph, label in [('account','users','学习账户'),('execution','settings','执行参数'),('providers','book','答题服务'),('homework','homework','作业自动答题'),('notifications','info','完成通知'),('schedule','clock','运行时段')] %}
   <a href="#{{ key }}">{{ icon(glyph) }}{{ label }}</a>
   {% endfor %}
 </nav>
@@ -25,12 +25,64 @@
 <label class="switch-row wide"><span><strong>完整累积音视频时长</strong></span><input type="checkbox" name="common.force_video_time" {% if config.common.force_video_time %}checked{% endif %}><i></i></label>
 <label>重试间隔（秒）<input type="number" name="common.retry_interval" min="0.5" step="0.5" value="{{ config.common.retry_interval }}"></label><label>目标学习次数<input type="number" name="common.target_count" min="1" value="{{ config.common.target_count }}"></label><label class="switch-row wide"><span><strong>增加章节学习次数</strong><small>完成课程后继续累计章节访问次数</small></span><input type="checkbox" name="common.add_learning_count" {% if config.common.add_learning_count %}checked{% endif %}><i></i></label>
 </div></section>
-<section class="section form-section" id="providers"><header class="section-head"><div><h2>{{ section_icon('book') }}题库服务</h2><p>未指定提供方时禁用</p></div></header><div class="form-grid">
-<label>服务提供方<input name="tiku.provider" value="{{ config.tiku.provider }}" placeholder="如 TikuYanxi 或 AI"></label><label>最低覆盖率<input type="number" name="tiku.cover_rate" min="0" max="1" step="0.05" value="{{ config.tiku.cover_rate }}"></label><label>查询间隔（秒）<input type="number" name="tiku.delay" min="0" step="0.5" value="{{ config.tiku.delay }}"></label><label>模型名称<input name="tiku.model" value="{{ config.tiku.model }}"></label><label class="wide">API Endpoint<input name="tiku.endpoint" value="{{ config.tiku.endpoint }}" placeholder="https://example.com/v1"></label><label>API Key<input type="password" name="tiku.key" placeholder="{{ '已配置，留空保持' if config.tiku.key_configured else '选填' }}"></label><label>题库 Token<input type="password" name="tiku.tokens" placeholder="{{ '已配置，留空保持' if config.tiku.tokens_configured else '选填' }}"></label><label class="wide">适配器 URL<input name="tiku.url" value="{{ config.tiku.url }}"></label><label class="switch-row"><span><strong>启动时检查连接</strong></span><input type="checkbox" name="tiku.check_llm_connection" {% if config.tiku.check_llm_connection %}checked{% endif %}><i></i></label><label class="switch-row"><span><strong>AI 图片识别</strong></span><input type="checkbox" name="tiku.ai_vision" {% if config.tiku.ai_vision %}checked{% endif %}><i></i></label><label class="switch-row"><span><strong>自动提交答案</strong></span><input type="checkbox" name="tiku.submit" {% if config.tiku.submit %}checked{% endif %}><i></i></label>
-<input type="hidden" name="tiku.http_proxy" value="{{ config.tiku.http_proxy }}"><input type="hidden" name="tiku.true_list" value="{{ config.tiku.true_list }}"><input type="hidden" name="tiku.false_list" value="{{ config.tiku.false_list }}">
+<section class="section form-section" id="providers" data-answer-settings><header class="section-head"><h2>{{ section_icon('book') }}答题服务</h2></header><div class="form-grid">
+<label class="wide">答题来源<select name="tiku.service_mode">
+  {% for value, label in answer_modes.items() %}<option value="{{ value }}" {% if value == answer_mode %}selected{% endif %}>{{ label }}</option>{% endfor %}
+</select></label>
+{% for mode, title, choices in [('bank', '题库提供方', bank_choices), ('custom', 'AI 提供方', custom_choices)] %}
+<label class="wide" data-answer-mode="{{ mode }}" {% if answer_mode != mode %}hidden{% endif %}>{{ title }}
+  <select name="tiku_{{ mode }}_provider">
+    {% for value, label in choices[0].items() %}<option value="{{ value }}" {% if value == choices[1] %}selected{% endif %}>{{ label }}</option>{% endfor %}
+  </select>
+</label>
+{% endfor %}
+{% set selected_providers = (bank_choices[1] if answer_mode == 'bank' else custom_choices[1] if answer_mode == 'custom' else '').split(',') | map('trim') | list %}
+{% macro secret(key, label) %}<label>{{ label }}<input type="password" name="tiku.{{ key }}" autocomplete="new-password" placeholder="{{ '已配置，留空保持' if config.tiku[key ~ '_configured'] else '' }}"></label>{% endmacro %}
+<div class="wide form-grid" data-answer-provider="TikuYanxi TikuLike" {% if 'TikuYanxi' not in selected_providers and 'TikuLike' not in selected_providers %}hidden{% endif %}>{{ secret('tokens', '题库 Token') }}</div>
+<label class="wide" data-answer-provider="TikuAdapter" {% if 'TikuAdapter' not in selected_providers %}hidden{% endif %}>适配器 URL<input name="tiku.url" value="{{ config.tiku.url }}"></label>
+<div class="wide form-grid" data-answer-provider="TikuGo" {% if 'TikuGo' not in selected_providers %}hidden{% endif %}>{{ secret('go_authorization', 'TikuGo Token（选填）') }}</div>
+<div class="wide form-grid" data-answer-provider="AI" {% if 'AI' not in selected_providers %}hidden{% endif %}>
+  <label class="wide">API Endpoint<input name="tiku.endpoint" value="{{ config.tiku.endpoint }}" placeholder="https://example.com/v1"></label>
+  {{ secret('key', 'API Key') }}
+  <label>模型名称<input name="tiku.model" value="{{ config.tiku.model }}"></label>
+  <label class="switch-row"><span><strong>AI 图片识别</strong><small>模型须支持视觉输入</small></span><input type="checkbox" name="tiku.ai_vision" {% if config.tiku.ai_vision %}checked{% endif %}><i></i></label>
+</div>
+<div class="wide form-grid" data-answer-provider="SiliconFlow" {% if 'SiliconFlow' not in selected_providers %}hidden{% endif %}>
+  <label class="wide">完整请求地址<input name="tiku.siliconflow_endpoint" value="{{ config.tiku.siliconflow_endpoint }}"></label>
+  {{ secret('siliconflow_key', 'SiliconFlow API Key') }}
+  <label>模型名称<input name="tiku.siliconflow_model" value="{{ config.tiku.siliconflow_model }}"></label>
+</div>
+<p class="wide ai-guide-privacy" data-answer-mode="custom" {% if answer_mode != 'custom' %}hidden{% endif %}>{{ icon('shield') }}<span>{{ deepseek.privacy_note }}</span></p>
+<div class="wide" data-answer-mode="deepseek" {% if answer_mode != 'deepseek' %}hidden{% endif %}>
+<div class="form-grid">{{ secret('deepseek_key', 'DeepSeek API Key') }}</div>
+<div class="ai-guide" data-ai-guide>
+  <div class="ai-guide-heading">
+    <div><h3>{{ icon('book') }}DeepSeek 官方接入</h3><p><code>{{ deepseek.endpoint }}</code> · <code>{{ deepseek.model }}</code></p></div>
+  </div>
+  <p class="ai-guide-note">{{ deepseek.vision_note }}</p>
+  <details class="ai-guide-steps">
+    <summary>注册、充值与接入教程</summary>
+    <ol>
+      {% set labels = {'platform': '开放平台', 'billing': '充值页', 'keys': 'API Keys'} %}
+      {% for title, instruction, target in deepseek.steps %}
+      <li><strong>{{ title }}</strong>：{{ instruction }}
+        {% if target %}<a href="{{ deepseek[target] }}" target="_blank" rel="noopener noreferrer">{{ labels[target] }}</a>{% endif %}
+      </li>
+      {% endfor %}
+    </ol>
+    <p>启动时连接检查只测试文字。作业页的「解析自检」检查题目是否包含图片，不提交答卷。</p>
+    <a href="{{ deepseek.models }}" target="_blank" rel="noopener noreferrer">官方模型与计费说明</a>
+  </details>
+  <p class="ai-guide-privacy">{{ icon('shield') }}<span>{{ deepseek.privacy_note }}</span></p>
+</div>
+</div>
+<label>最低覆盖率<input type="number" name="tiku.cover_rate" min="0" max="1" step="0.05" value="{{ config.tiku.cover_rate }}"></label>
+<label>查询间隔（秒）<input type="number" name="tiku.delay" min="0" step="0.5" value="{{ config.tiku.delay }}"></label>
+<label class="switch-row" data-answer-mode="deepseek custom" {% if answer_mode == 'bank' %}hidden{% endif %}><span><strong>启动时检查 AI 连接</strong></span><input type="checkbox" name="tiku.check_llm_connection" {% if config.tiku.check_llm_connection %}checked{% endif %}><i></i></label>
+<label class="switch-row"><span><strong>自动提交答案</strong></span><input type="checkbox" name="tiku.submit" {% if config.tiku.submit %}checked{% endif %}><i></i></label>
 </div></section>
 <section class="section form-section" id="notifications"><header class="section-head"><h2>{{ section_icon('info') }}完成通知</h2></header><div class="form-grid"><label>通知提供方<input name="notification.provider" value="{{ config.notification.provider }}" placeholder="ServerChan / Bark / Telegram"></label><label>Telegram Chat ID<input type="password" name="notification.tg_chat_id" placeholder="{{ '已配置，留空保持' if config.notification.tg_chat_id_configured else '仅 Telegram 使用' }}"></label><label class="wide">通知 URL<input type="password" name="notification.url" placeholder="{{ '已配置，留空保持不变' if config.notification.url_configured else '服务推送 URL' }}"></label></div></section>
-<section class="section form-section" id="homework"><header class="section-head"><div><h2>{{ section_icon('homework') }}作业自动答题</h2><p>独立页面「作业答题」使用以下参数；默认仅保存不提交</p></div></header><div class="form-grid">
+<section class="section form-section" id="homework"><header class="section-head"><div><h2>{{ section_icon('homework') }}作业自动答题 <span class="test-label">测试</span></h2><p>默认仅保存；使用前请复核答题结果。</p></div></header><div class="form-grid">
 <label class="switch-row wide"><span><strong>启用作业答题</strong><small>关闭后作业页面只做列表查询，不执行作答</small></span><input type="checkbox" name="homework.enabled" {% if config.homework.enabled %}checked{% endif %}><i></i></label>
 <label class="switch-row wide"><span><strong>允许直接提交</strong><small>开启后覆盖率达标即提交；默认只保存，可先自检再手动提交</small></span><input type="checkbox" name="homework.submit" {% if config.homework.submit %}checked{% endif %}><i></i></label>
 <label>作业最低覆盖率（0–1，非正确率）<input type="number" name="homework.cover_rate" min="0" max="1" step="0.05" value="{{ config.homework.cover_rate }}"></label>

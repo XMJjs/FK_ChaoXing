@@ -12,10 +12,12 @@ import unittest
 from unittest.mock import Mock, patch
 
 import main
+from api.ai_setup import ANSWER_MODES, CUSTOM_PROVIDERS, DEEPSEEK_SETUP, effective_answer_config
 from api.answer import AI, SiliconFlow, Tiku
 from solo import check_ai
 from solo_ai import TIKU_DEFAULTS, validate_ai_config
 from solo_gui import OPTION_HELP, SoloWindow, worker_command
+from tests.test_ai_vision import answer_json
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -84,8 +86,27 @@ class DesktopAISettingsTests(unittest.TestCase):
         self.app.close()
         self.temp.cleanup()
 
+    def test_deepseek_mode_only_uses_its_own_key_and_retains_custom_values(self):
+        self.activate_ai()
+        self.app.save_config(show_message=False)
+        self.app.values["service_mode"].set("DeepSeek")
+        with self.assertRaisesRegex(ValueError, "DeepSeek API Key"):
+            self.app.save_config(show_message=False)
+        self.app.values["deepseek_key"].set("deepseek-fixture")
+        self.app.values["http_proxy"].set("http://proxy.test")
+        config = self.app.save_config(show_message=False)["tiku"]
+        self.assertEqual(config["endpoint"], "https://example.test/v1")
+        self.assertEqual(config["key"], "fixture%key")
+        runtime = effective_answer_config(config)
+        self.assertEqual((runtime["endpoint"], runtime["model"]), (DEEPSEEK_SETUP["endpoint"], DEEPSEEK_SETUP["model"]))
+        self.assertEqual((runtime["key"], runtime["http_proxy"], runtime["ai_vision"]), ("deepseek-fixture", "", "true"))
+        self.app.values["service_mode"].set(ANSWER_MODES["custom"])
+        restored = effective_answer_config(self.app.save_config(show_message=False)["tiku"])
+        self.assertEqual(restored["key"], "fixture%key")
+
     def activate_ai(self, provider="AI"):
-        values = {"provider": provider, "endpoint": "https://example.test/v1",
+        values = {"service_mode": ANSWER_MODES["custom"], "custom_provider": CUSTOM_PROVIDERS[provider],
+                  "endpoint": "https://example.test/v1",
                   "key": "fixture%key", "model": "fixture-model",
                   "siliconflow_key": "silicon-key", "siliconflow_model": "silicon-model"}
         for key, value in values.items():
@@ -96,14 +117,16 @@ class DesktopAISettingsTests(unittest.TestCase):
         self.assertEqual(set(self.app.values), set(OPTION_HELP))
         for key, label in self.app.help_labels.items():
             self.assertTrue(label.cget("text").strip(), key)
-        for key in ("password", "cookies", "key", "siliconflow_key"):
+        for key in ("password", "cookies", "key", "siliconflow_key", "deepseek_key"):
             self.assertTrue(self.app.widgets[key].cget("show"), key)
         self.assertEqual([self.app.tabs.tab(tab, "text") for tab in self.app.tabs.tabs()],
-                         ["运行控制", "作业答题", "单人配置", "AI 答题"])
+                         ["运行控制", "作业答题（测试）", "单人配置", "AI 答题", "关于"])
         self.assertFalse(self.app.values["submit"].get())
         self.assertFalse(self.app.values["add_learning_count"].get())
         self.assertEqual(self.app.values["target_count"].get(), "100")
-        self.assertEqual(self.app.values["provider"].get(), "关闭")
+        self.assertEqual(self.app.values["bank_provider"].get(), "关闭答题")
+        self.assertEqual(self.app.widgets["service_mode"].cget("state").string, "readonly")
+        self.assertEqual(tuple(self.app.widgets["service_mode"].cget("values")), tuple(ANSWER_MODES.values()))
         self.assertEqual(self.app.values["notify_provider"].get(), "")
 
     def test_save_reload_and_worker_load_keep_all_fields_and_percent_key(self):
@@ -134,7 +157,7 @@ class DesktopAISettingsTests(unittest.TestCase):
         self.config_path.write_text("[common]\nusername=fixture\n", encoding="utf-8")
         self.app._load_config()
         self.assertEqual(self.app.values["jobs"].get(), "1")
-        self.assertEqual(self.app.values["provider"].get(), "关闭")
+        self.assertEqual(self.app.values["bank_provider"].get(), "关闭答题")
         self.app.save_config(show_message=False)
         _, tiku, _ = main.load_config_from_file(self.config_path)
         self.assertEqual(tiku["provider"], "")
@@ -165,7 +188,7 @@ class DesktopAISettingsTests(unittest.TestCase):
         instance = Tiku.get_tiku_from_config(tiku)
         instance.init_tiku()
         self.assertIsInstance(instance, SiliconFlow)
-        self.app.values["provider"].set("关闭")
+        self.app.values["service_mode"].set(ANSWER_MODES["bank"])
         self.app.save_config(show_message=False)
         self.app._load_config()
         self.assertEqual(self.app.values["key"].get(), "fixture%key")
@@ -228,7 +251,15 @@ class LocalAIHandler(BaseHTTPRequestHandler):
             data = b'{"error":{"message":"fixture unauthorized","type":"authentication_error"}}'
         else:
             self.send_response(200)
-            content = json.dumps({"Answer": ["示例答案"]}, ensure_ascii=False)
+            system = next((item["content"] for item in body.get("messages", []) if item["role"] == "system"), "")
+            if "Success:" not in system:
+                content = "2"
+            elif "at least two" in system:
+                content = answer_json("示例答案", "其他")
+            elif '"true" or "false"' in system:
+                content = answer_json("true")
+            else:
+                content = answer_json("示例答案")
             data = json.dumps({"id": "fixture", "object": "chat.completion", "created": 0,
                                "model": body["model"], "choices": [{"index": 0, "finish_reason": "stop",
                                "message": {"role": "assistant", "content": content}}]}).encode("utf-8")
@@ -284,7 +315,8 @@ class RealAITransportTests(unittest.TestCase):
                 for question_type in ("single", "multiple", "completion", "judgement"):
                     answer = tiku._query({"title": "模拟题", "type": question_type,
                                           "options": "A 示例答案\nB 其他"})
-                    self.assertEqual(answer, "示例答案")
+                    self.assertEqual(answer, {"multiple": "示例答案\n其他", "judgement": "true"}.get(
+                        question_type, "示例答案"))
                 call = self.server.calls[-1]
                 self.assertEqual(call["path"], "/v1/chat/completions")
                 self.assertEqual(call["body"]["model"], "fixture-model" if provider == "AI" else "silicon-model")

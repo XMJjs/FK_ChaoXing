@@ -6,6 +6,7 @@ from copy import deepcopy
 from cryptography.fernet import Fernet, InvalidToken
 from flask import current_app
 
+from api.ai_setup import apply_answer_selection, effective_answer_config, provider_names
 from .db import execute, query_all, query_one, utcnow
 
 DEFAULT_CONFIG = {
@@ -13,7 +14,8 @@ DEFAULT_CONFIG = {
                "jobs": 1, "video_mode": "normal", "force_video_time": False,
                "notopen_action": "retry", "retry_interval": 3.0,
                "add_learning_count": False, "target_count": 100},
-    "tiku": {"provider": "", "check_llm_connection": False, "submit": False, "cover_rate": 0.9, "delay": 1.0,
+    "tiku": {"provider": "", "service_mode": "", "deepseek_key": "",
+             "check_llm_connection": False, "submit": False, "cover_rate": 0.9, "delay": 1.0,
              "tokens": "", "url": "", "endpoint": "", "key": "", "model": "", "http_proxy": "", "ai_vision": False,
              "min_interval_seconds": 3, "likeapi_search": False, "likeapi_vision": True,
              "likeapi_model": "glm-4.5-air", "likeapi_retry": True, "likeapi_retry_times": 3,
@@ -27,7 +29,7 @@ DEFAULT_CONFIG = {
                  "only_undone": True, "random_fill": False, "delay": 1.0},
 }
 SECRET_FIELDS = {("common", "password"), ("common", "cookies"), ("tiku", "tokens"), ("tiku", "key"),
-                 ("tiku", "go_authorization"), ("tiku", "siliconflow_key"),
+                 ("tiku", "go_authorization"), ("tiku", "siliconflow_key"), ("tiku", "deepseek_key"),
                  ("notification", "url"), ("notification", "tg_chat_id")}
 BOOL_FIELDS = {("common", "use_cookies"), ("common", "add_learning_count"), ("common", "force_video_time"),
                ("tiku", "check_llm_connection"), ("tiku", "submit"), ("tiku", "ai_vision"),
@@ -125,10 +127,40 @@ def public_config(config):
     return data
 
 
-def parse_form(form, existing):
+def parse_form(form, existing, *, account_only=False):
     config = deepcopy(existing)
+    mode = form.get("tiku.service_mode")
+    names = ()
+    if mode is not None and not account_only:
+        tiku = config["tiku"]
+        apply_answer_selection(tiku, mode, form.get(f"tiku_{mode}_provider", ""))
+        names = provider_names(tiku.get("provider", ""))
+    mode_fields = {
+        "deepseek_key": mode == "deepseek",
+        "key": mode != "deepseek" and "AI" in names,
+        "endpoint": mode != "deepseek" and "AI" in names,
+        "model": mode != "deepseek" and "AI" in names,
+        "http_proxy": mode != "deepseek" and "AI" in names,
+        "ai_vision": mode != "deepseek" and "AI" in names,
+        "siliconflow_key": mode != "deepseek" and "SiliconFlow" in names,
+        "siliconflow_endpoint": mode != "deepseek" and "SiliconFlow" in names,
+        "siliconflow_model": mode != "deepseek" and "SiliconFlow" in names,
+        "tokens": mode != "deepseek" and bool({"TikuYanxi", "TikuLike"}.intersection(names)),
+        "url": mode != "deepseek" and "TikuAdapter" in names,
+        "go_authorization": mode != "deepseek" and "TikuGo" in names,
+        "check_llm_connection": mode != "bank",
+    }
     for section, defaults in DEFAULT_CONFIG.items():
+        if account_only and section != "common":
+            continue
         for key, default in defaults.items():
+            if section == "tiku":
+                if key == "service_mode" or (mode is not None and key == "provider"):
+                    continue
+                if mode is not None and key in mode_fields and not mode_fields[key]:
+                    continue
+                if mode is None and key == "deepseek_key":
+                    continue
             field = f"{section}.{key}"
             if field not in form and (section, key) not in VISIBLE_BOOL_FIELDS:
                 continue
@@ -144,11 +176,11 @@ def parse_form(form, existing):
             else:
                 value = raw.strip()
             config[section][key] = value
-    validate_config(config)
+    validate_config(config, account_only=account_only)
     return _normalize_config(config)
 
 
-def validate_config(config):
+def validate_config(config, *, account_only=False):
     common = config["common"]
     if common["use_cookies"] and not common.get("cookies", "").strip():
         raise ValueError("Cookie 登录已启用，请填写 Cookie 字符串")
@@ -162,7 +194,12 @@ def validate_config(config):
         raise ValueError("视频模式无效")
     if common["notopen_action"] not in {"retry", "continue"}:
         raise ValueError("Web 模式不支持需要终端输入的 ask 选项")
-    if config["tiku"]["provider"] == "TikuManual":
+    if account_only:
+        return
+    tiku = effective_answer_config(config["tiku"])
+    if tiku.get("service_mode") == "deepseek" and not tiku["key"]:
+        raise ValueError("请填写 DeepSeek API Key")
+    if "TikuManual" in provider_names(tiku.get("provider", "")):
         raise ValueError("Web 模式不支持命令行手动题库")
     homework = config.get("homework") or {}
     if "cover_rate" in homework and not 0.0 <= float(homework["cover_rate"]) <= 1.0:

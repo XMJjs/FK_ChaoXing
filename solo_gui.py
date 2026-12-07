@@ -6,14 +6,19 @@ import subprocess
 import sys
 import threading
 import uuid
+import webbrowser
 from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from api import project_info
+from api.ai_setup import (
+    ANSWER_MODES, CUSTOM_PROVIDERS, DEEPSEEK_SETUP, answer_mode, apply_answer_selection,
+    effective_answer_config, provider_choices, provider_names,
+)
 from api.timeutil import beijing_now
 import solo_config
 from solo_ai import (
-    PROVIDER_CHOICES,
     TIKU_BOOLEANS,
     TIKU_DEFAULTS,
 )
@@ -55,9 +60,13 @@ OPTION_HELP = {
     "retry_interval": "失败或未开放章节再次尝试前的等待秒数，可填小数且不能小于 0。",
     "add_learning_count": "主任务完成后，继续轮询访问章节以增加学习次数；会显著延长运行时间。",
     "target_count": "增加学习次数时的目标总次数，所有章节轮流访问，每访问一次计 1 次。",
-    "provider": "关闭：不调用题库；AI：自动检测 Responses、Chat Completions、Anthropic Messages；也可选择其他题库。",
+    "service_mode": "DeepSeek 只需填写官方 API Key。也可选择题库、关闭答题，或接入其他 AI。",
+    "bank_provider": "选择题库服务，或选择「关闭答题」。",
+    "custom_provider": "选择自定义 AI 或 SiliconFlow；使用支持视觉的模型才能识别图片。",
+    "deepseek_key": "由 DeepSeek 开放平台创建；本机配置明文保存，请勿分享。",
     "tokens": "言溪题库或 LIKE 知识库的 Token，多个用英文逗号分隔；仅所选第三方题库使用。",
     "url": "TikuAdapter 适配器地址，例如本机或局域网中的 tikuAdapter 服务；仅适配器题库使用。",
+    "go_authorization": "仅 TikuGo 使用，可留空。",
     "endpoint": "填写 AI 基础地址，通常以 /v1 结尾。题目和选项会发送给你配置的服务。",
     "key": "AI 服务的 API Key；界面遮罩，但本机 config.ini 为明文。不要分享配置文件，调用可能产生费用。",
     "model": "填写服务商提供的准确模型 ID。开启图片识别时需选择支持视觉的模型。",
@@ -232,15 +241,19 @@ class SoloWindow:
         homework_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
         config_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
         ai_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
+        about_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
         self.tabs.add(run_tab, text="运行控制")
-        self.tabs.add(homework_tab, text="作业答题")
+        self.tabs.add(homework_tab, text="作业答题（测试）")
         self.tabs.add(config_tab, text="单人配置")
         self.tabs.add(ai_tab, text="AI 答题")
+        self.tabs.add(about_tab, text="关于")
 
         self._build_run_tab(run_tab)
         self._build_homework_tab(homework_tab)
         self._build_config_tab(config_tab)
         self._build_ai_tab(ai_tab)
+        self._build_about_tab(about_tab)
+        self.about_tab = about_tab
         self.tabs.enable_traversal()
         self.root.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
 
@@ -310,6 +323,7 @@ class SoloWindow:
         controls = ttk.Frame(parent, style="Launch.TFrame", padding=(13, 9))
         controls.pack(fill="x", pady=(0, 8))
         ttk.Label(controls, text="作业自动答题", style="Launch.TLabel").pack(side="left", padx=(0, 12))
+        ttk.Label(controls, text="测试", style="Clock.TLabel").pack(side="left", padx=(0, 12))
         self.homework_status_var = tk.StringVar(value="未开始")
         self.homework_status_label = ttk.Label(
             controls, textvariable=self.homework_status_var, style="idle.Status.TLabel"
@@ -343,15 +357,16 @@ class SoloWindow:
         self.homework_dry_button.pack(side="right")
         ttk.Label(
             actions,
-            text="勾选作业后：解析自检（不写入）→ 仅保存 → 确认无误再提交",
+            text="答题结果请人工复核",
             style="Help.TLabel",
         ).pack(side="left", padx=(6, 12))
+        ttk.Button(actions, text="使用须知", command=lambda: self.tabs.select(self.about_tab)).pack(side="left")
 
         panes = ttk.PanedWindow(parent, orient="vertical")
         panes.pack(fill="both", expand=True)
 
         list_panel = self._panel(
-            panes, "作业列表", "勾选要处理的作业；「解析自检」只统计覆盖率，不写入学习通。", tone="Mint"
+            panes, "作业列表", "解析自检不写入答卷；覆盖率不代表正确率。", tone="Mint"
         )
         panes.add(list_panel, weight=3)
         columns = ("course", "title", "deadline", "status")
@@ -393,6 +408,36 @@ class SoloWindow:
         self.homework_log_text.configure(yscrollcommand=log_scroll.set)
         self.homework_log_text.pack(side="left", fill="both", expand=True)
         log_scroll.pack(side="right", fill="y")
+
+    def _build_about_tab(self, parent):
+        body = self._scroll_body(parent)
+        development = self._panel(body, "开发信息", f"学习通单人助手 · v{project_info.VERSION}", tone="Sky")
+        development.pack(fill="x", pady=(0, 14))
+        for label, value in (
+            ("项目开发与维护", f"{project_info.MAINTAINER} 与项目贡献者"),
+            ("原始项目", "Samueli924/chaoxing"),
+            ("开发技术", "Python · Flask（Web） · Tkinter（Windows）"),
+            ("开源协议", "GPL-3.0"),
+        ):
+            row = ttk.Frame(development, style="Panel.TFrame")
+            row.pack(fill="x", pady=3)
+            ttk.Label(row, text=label, width=18, style="Panel.TLabel").pack(side="left")
+            ttk.Label(row, text=value, style="Panel.TLabel").pack(side="left")
+        links = ttk.Frame(development, style="Panel.TFrame")
+        links.pack(fill="x", pady=(8, 0))
+        for label, url in (
+            ("源代码", project_info.REPOSITORY),
+            ("原始项目", project_info.UPSTREAM),
+            ("版本发布", project_info.REPOSITORY + "/releases"),
+            ("问题反馈", project_info.REPOSITORY + "/issues"),
+        ):
+            ttk.Button(links, text=label, command=lambda target=url: webbrowser.open(target)).pack(side="left", padx=(0, 8))
+        notices = self._panel(body, "使用须知与免责说明", tone="Peach")
+        notices.pack(fill="x")
+        for text in project_info.USAGE_NOTICES:
+            label = ttk.Label(notices, text=text, style="Panel.TLabel", wraplength=670, justify="left")
+            label.pack(fill="x", pady=(4, 8))
+            label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(260, event.width - 4)))
 
     # ---- 作业答题：列表 / 作答 / 结果 ----
     def _update_homework_mode(self, *_args):
@@ -467,7 +512,7 @@ class SoloWindow:
         if not self._claim_run("homework"):
             return
         if mode == "submit" and not messagebox.askyesno(
-            "确认提交", "确认把所选作业提交到学习通？提交后学生端会记录成绩。"
+            "确认提交所选作业", project_info.SUBMIT_WARNING, default=messagebox.NO
         ):
             self._release_run("homework")
             return
@@ -652,8 +697,8 @@ class SoloWindow:
 
         homework = self._panel(
             body,
-            "作业自动答题",
-            "「作业答题」标签页使用以下参数；默认只保存，确认解析无误后再提交。",
+            "作业自动答题（测试）",
+            project_info.HOMEWORK_NOTICE,
             tone="Plum",
         )
         homework.pack(fill="x", pady=(0, 14))
@@ -714,10 +759,19 @@ class SoloWindow:
         self._config_footer(parent, ai=True)
         service = self._panel(body, "答题服务", tone="Plum")
         service.pack(fill="x", pady=(0, 14))
-        self._choice(service, "服务提供方", "provider", PROVIDER_CHOICES, editable=True)
+        self._choice(service, "答题来源", "service_mode", tuple(ANSWER_MODES.values()))
+        self.provider_selectors = {}
+        for mode, label in (("bank", "题库提供方"), ("custom", "AI 提供方")):
+            row = ttk.Frame(service, style="Panel.TFrame")
+            self.provider_selectors[mode] = row
+            self._choice(row, label, f"{mode}_provider", ())
         self.provider_frames = {}
         self.provider_host = ttk.Frame(body)
         self.provider_host.pack(fill="x")
+        deepseek = self._panel(self.provider_host, "DeepSeek 官方接入", tone="Sky")
+        self.provider_frames["deepseek"] = (deepseek, {"deepseek"})
+        self._entry(deepseek, "DeepSeek API Key", "deepseek_key", show="•")
+        self._build_deepseek_guide(deepseek)
         for provider, title, fields, supports in (
             (
                 "AI", "AI 连接配置",
@@ -733,9 +787,11 @@ class SoloWindow:
             ),
             (
                 "third_party", "第三方题库配置",
-                (("题库 Token", "tokens"), ("适配器 URL", "url")),
-                {"TikuYanxi", "TikuLike", "TikuAdapter", "TikuGo"},
+                (("题库 Token", "tokens"),),
+                {"TikuYanxi", "TikuLike"},
             ),
+            ("adapter", "题库适配器", (("适配器 URL", "url"),), {"TikuAdapter"}),
+            ("go", "TikuGo 配置", (("TikuGo Token（选填）", "go_authorization"),), {"TikuGo"}),
         ):
             panel = self._panel(self.provider_host, title, tone="Sky")
             self.provider_frames[provider] = (panel, supports)
@@ -744,10 +800,13 @@ class SoloWindow:
                     panel,
                     label,
                     key,
-                    show="•" if key in {"key", "siliconflow_key", "tokens"} else None,
+                    show="•" if key in {"key", "siliconflow_key", "tokens", "go_authorization"} else None,
                 )
             if provider == "AI":
                 self._check(panel, "AI 图片识别", "ai_vision")
+            if provider in CUSTOM_PROVIDERS:
+                ttk.Label(panel, text=DEEPSEEK_SETUP["privacy_note"], style="Help.TLabel",
+                          wraplength=520).pack(anchor="w", pady=(6, 0))
         options = self._panel(body, "答题与提交", tone="Peach")
         options.pack(fill="x", pady=(0, 14))
         self._check(options, "启动时检查 AI 连接", "check_llm_connection")
@@ -757,14 +816,76 @@ class SoloWindow:
         self._entry(options, "API 最小请求间隔（整数秒）", "min_interval_seconds")
         self._entry(options, "判断题“正确”词表", "true_list")
         self._entry(options, "判断题“错误”词表", "false_list")
-        self.values["provider"].trace_add("write", self._update_provider)
+        self.provider_options = {}
+        for key in ("service_mode", "bank_provider", "custom_provider"):
+            self.values[key].trace_add("write", self._update_provider)
+
+    def _build_deepseek_guide(self, parent):
+        guide = ttk.Frame(parent, style="Panel.TFrame")
+        guide.pack(fill="x", pady=(0, 8))
+        notice = ttk.Label(guide, text=DEEPSEEK_SETUP["vision_note"] + "\n" + DEEPSEEK_SETUP["privacy_note"],
+                           style="Help.TLabel", justify="left", wraplength=600)
+        notice.pack(fill="x", pady=(0, 8))
+        notice.bind("<Configure>", lambda event: notice.configure(wraplength=max(180, event.width - 8)))
+        actions = ttk.Frame(guide, style="Panel.TFrame")
+        actions.pack(fill="x")
+        ttk.Button(actions, text="注册、充值与接入教程", command=self._open_deepseek_guide).pack(side="left")
+
+    def _open_deepseek_guide(self):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("DeepSeek 注册、充值与接入")
+        dialog.transient(self.root)
+        panel = self._panel(dialog, "DeepSeek 接入教程", tone="Sky")
+        panel.pack(fill="both", expand=True)
+        for number, (title, text, target) in enumerate(DEEPSEEK_SETUP["steps"], 1):
+            ttk.Label(panel, text=f"{number}. {title}", style="Panel.TLabel").pack(anchor="w", pady=(8, 2))
+            ttk.Label(panel, text=text, style="Help.TLabel", wraplength=440).pack(anchor="w")
+            if target:
+                url = DEEPSEEK_SETUP[target]
+                ttk.Button(panel, text=f"打开{title}页面", command=lambda href=url: webbrowser.open(href)).pack(
+                    anchor="w", pady=(2, 0))
+        ttk.Label(
+            panel, text=f"{DEEPSEEK_SETUP['endpoint']}  ·  {DEEPSEEK_SETUP['model']}\n"
+                        "「测试 AI 连接」只验证文字。测试图片请使用作业的「解析自检」。",
+            style="Help.TLabel", wraplength=440,
+        ).pack(anchor="w", pady=(4, 12))
+        ttk.Button(panel, text="官方模型与计费说明", command=lambda: webbrowser.open(DEEPSEEK_SETUP["models"])).pack(side="left")
+        ttk.Button(panel, text="关闭", command=dialog.destroy).pack(side="right")
+        dialog.bind("<Escape>", lambda _event: dialog.destroy())
+
+    def _selected_mode(self):
+        label = self.values["service_mode"].get()
+        return next((mode for mode, text in ANSWER_MODES.items() if text == label), "bank")
+
+    def _selected_provider(self, mode):
+        if mode == "deepseek":
+            return "deepseek"
+        label = self.values[f"{mode}_provider"].get()
+        return self.provider_options.get(mode, {}).get(label, "")
+
+    def _load_answer_selection(self, config):
+        self.stored_answer_selection = {key: config.get(key, "") for key in ("provider", "service_mode")}
+        for mode in self.provider_selectors:
+            options, provider = provider_choices(config, mode)
+            self.provider_options[mode] = {label: key for key, label in options.items()}
+            widget = f"{mode}_provider"
+            self.widgets[widget].configure(values=tuple(options.values()))
+            self.values[widget].set(options[provider])
+        self.values["service_mode"].set(ANSWER_MODES[answer_mode(config)])
 
     def _update_provider(self, *_args):
-        providers = {item.strip() for item in self.values["provider"].get().split(",")}
+        mode = self._selected_mode()
+        providers = set(provider_names(self._selected_provider(mode)))
+        for key, row in self.provider_selectors.items():
+            if key == mode:
+                row.pack(fill="x")
+            else:
+                row.pack_forget()
         for panel, supports in self.provider_frames.values():
-            panel.pack_forget()
             if providers & supports:
                 panel.pack(fill="x", pady=(0, 14))
+            else:
+                panel.pack_forget()
 
     def _update_notify_fields(self, *_args):
         telegram = self.values["notify_provider"].get() == "Telegram"
@@ -857,6 +978,8 @@ class SoloWindow:
             }
         flat = solo_config.to_flat(config)
         for key, value in flat.items():
+            if key == "service_mode":
+                continue
             target = self.values.get(key)
             if target is None:
                 continue
@@ -864,10 +987,7 @@ class SoloWindow:
                 target.set(str(value).lower() == "true")
             else:
                 target.set(value)
-        provider = config["tiku"]["provider"].strip() or "关闭"
-        choices = PROVIDER_CHOICES if provider in PROVIDER_CHOICES else (*PROVIDER_CHOICES, provider)
-        self.widgets["provider"].configure(values=choices)
-        self.values["provider"].set(provider)
+        self._load_answer_selection(config["tiku"])
         notify = config["notification"]["provider"].strip()
         if notify and notify not in solo_config.NOTIFICATION_PROVIDERS:
             self.widgets["notify_provider"].configure(
@@ -880,13 +1000,13 @@ class SoloWindow:
         self._update_homework_mode()
 
     def _tiku_values(self):
-        values = {}
-        for key, default in TIKU_DEFAULTS.items():
-            if key in self.values:
+        values = dict(self.stored_answer_selection)
+        for key in TIKU_DEFAULTS:
+            if key in self.values and key != "service_mode":
                 value = self.values[key].get()
                 values[key] = str(value).lower() if key in TIKU_BOOLEANS else value.strip()
-        if values["provider"] == "关闭":
-            values["provider"] = ""
+        mode = self._selected_mode()
+        apply_answer_selection(values, mode, self._selected_provider(mode))
         return values
 
     def _flat_values(self):
@@ -1006,8 +1126,8 @@ class SoloWindow:
         if self.ai_check_pending or self.course_process is not None or self.process is not None:
             return
         try:
-            if self.values["provider"].get() not in {"AI", "SiliconFlow"}:
-                raise ValueError("请先选择 AI 或 SiliconFlow 并填写连接配置。")
+            if not CUSTOM_PROVIDERS.keys() & set(provider_names(effective_answer_config(self._tiku_values())["provider"])):
+                raise ValueError("请先选择 DeepSeek 或其他 AI 接入。")
             self.save_config(show_message=False)
         except (OSError, ValueError) as exc:
             messagebox.showerror("无法测试 AI", str(exc))
@@ -1172,6 +1292,7 @@ class SoloWindow:
             "video_mode": "",
             "force_video_time": False,
             "provider": "",
+            "service_mode": "",
             "exit_code": None,
             "log_path": "",
         }
@@ -1210,7 +1331,7 @@ class SoloWindow:
             state = entry.get("status") or "idle"
             tags = (state, "alternate") if index % 2 else (state,)
             params = (
-                f"{entry.get('provider') or '无题库'} · "
+                f"{'DeepSeek' if entry.get('service_mode') == 'deepseek' else entry.get('provider') or '无题库'} · "
                 f"{entry.get('jobs') or '?'} 线程 · {entry.get('speed') or '?'}x"
             )
             if entry.get("force_video_time"):
@@ -1273,11 +1394,7 @@ class SoloWindow:
             if entry.get(key):
                 self.values[key].set(str(entry[key]))
         self.values["force_video_time"].set(bool(entry.get("force_video_time")))
-        provider = entry.get("provider") or ""
-        self.values["provider"].set(provider or "关闭")
-        if provider:
-            choices = PROVIDER_CHOICES if provider in PROVIDER_CHOICES else (*PROVIDER_CHOICES, provider)
-            self.widgets["provider"].configure(values=choices)
+        self._load_answer_selection(entry)
         # 按标签名选中「单人配置」，不要用索引：新增「作业答题」标签页后索引会漂移
         for index, tab in enumerate(self.tabs.tabs()):
             if self.tabs.tab(tab, "text") == "单人配置":
@@ -1344,7 +1461,7 @@ class SoloWindow:
             ):
                 self._release_run("course")
                 return False
-            self.save_config(show_message=False)
+            config = self.save_config(show_message=False)
             command = worker_command("--solo-worker", self.config_path)
             self.task_log_path = self.app_dir / f".solo-run-{uuid.uuid4().hex}.log"
             self.task_log = self.task_log_path.open("w+", encoding="utf-8", errors="replace")
@@ -1373,7 +1490,8 @@ class SoloWindow:
             speed=self.values["speed"].get().strip(),
             video_mode=self.values["video_mode"].get(),
             force_video_time=bool(self.values["force_video_time"].get()),
-            provider=self._tiku_values()["provider"],
+            provider=config["tiku"]["provider"],
+            service_mode=config["tiku"]["service_mode"],
         )
         self._set_status("任务运行中", "running")
         self.start_button.configure(state="disabled")

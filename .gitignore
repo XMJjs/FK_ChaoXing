@@ -27,6 +27,9 @@ var/
 logs/
 *.log
 .solo-run-*.log
+.homework-*.json
+.solo-ai-*.json
+.solo-courses-*.json
 
 # Build and release artifacts
 build/

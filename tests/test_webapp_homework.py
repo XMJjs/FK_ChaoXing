@@ -82,6 +82,8 @@ class HomeworkWebTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         body = response.get_data(as_text=True)
         self.assertIn("作业自动答题", body)
+        self.assertIn("作业自动答题（测试）", body)
+        self.assertIn("提交可能记录成绩，且不一定能撤回", body)
         self.assertIn("拉取作业列表", body)
         self.assertIn("homework.js", body)
         # 导航里出现「作业答题」入口

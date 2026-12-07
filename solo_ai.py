@@ -2,15 +2,20 @@
 import math
 from urllib.parse import urlsplit
 
+from api.ai_setup import effective_answer_config, provider_names
+
 
 TIKU_DEFAULTS = {
     "provider": "",
+    "service_mode": "",
+    "deepseek_key": "",
     "check_llm_connection": "false",
     "submit": "false",
     "cover_rate": "0.9",
     "delay": "1",
     "tokens": "",
     "url": "",
+    "go_authorization": "",
     "endpoint": "",
     "key": "",
     "model": "",
@@ -24,19 +29,11 @@ TIKU_DEFAULTS = {
     "false_list": "错误,错,×,否,不对,不正确",
 }
 TIKU_BOOLEANS = {"check_llm_connection", "submit", "ai_vision"}
-PROVIDER_CHOICES = (
-    "关闭",
-    "AI",
-    "SiliconFlow",
-    "TikuYanxi",
-    "TikuLike",
-    "TikuAdapter",
-    "TikuGo",
-)
-
-
 def validate_ai_config(config):
-    providers = {item.strip() for item in config.get("provider", "").split(",")}
+    config = effective_answer_config(config)
+    providers = set(provider_names(config.get("provider", "")))
+    if config.get("service_mode") == "deepseek" and not config["key"]:
+        raise ValueError("请填写 DeepSeek API Key。")
     if "TikuManual" in providers:
         raise ValueError("桌面版不支持终端手动答题，请选择 AI、SiliconFlow 或关闭答题。")
     if not providers & {"AI", "SiliconFlow"}:

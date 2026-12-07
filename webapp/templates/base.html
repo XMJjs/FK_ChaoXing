@@ -6,11 +6,11 @@
   <title>{% block title %}学习任务台{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='app.css') }}">
 </head>
-<body class="{% if not g.user %}auth-page{% elif request.blueprint == 'task_queue' %}queue-page{% elif request.blueprint == 'admin' %}admin-page{% elif request.endpoint == 'dashboard.settings' %}settings-page{% endif %}">
+<body class="{% if not g.user and request.endpoint != 'dashboard.about' %}auth-page{% elif request.blueprint == 'task_queue' %}queue-page{% elif request.blueprint == 'admin' %}admin-page{% elif request.endpoint == 'dashboard.settings' %}settings-page{% endif %}">
 {% if g.user %}
 <a class="skip-link" href="#main-content">跳到主要内容</a>
 {% set endpoints = request.endpoint or '' %}
-{% set current = 'admin' if request.blueprint == 'admin' else 'queue' if request.blueprint == 'task_queue' else 'homework' if request.blueprint == 'homework' else 'settings' if endpoints == 'dashboard.settings' else 'security' if endpoints == 'auth.change_password' else 'overview' %}
+{% set current = 'admin' if request.blueprint == 'admin' else 'queue' if request.blueprint == 'task_queue' else 'homework' if request.blueprint == 'homework' else 'settings' if endpoints == 'dashboard.settings' else 'about' if endpoints == 'dashboard.about' else 'security' if endpoints == 'auth.change_password' else 'overview' %}
 {% set pages = [('overview', '任务总览', 'dashboard.index'), ('queue', '任务队列', 'task_queue.index'), ('homework', '作业答题', 'homework.index'), ('settings', '任务配置', 'dashboard.settings')] %}
 {% if g.user.role == 'admin' %}{% set pages = pages + [('admin', '管理后台', 'admin.index')] %}{% endif %}
 <div class="app-shell">
@@ -30,10 +30,22 @@
     </div>
   </aside>
   <div class="workspace">
-    <header class="topbar"><span class="top-context">{{ '站点管理' if current == 'admin' or request.args.get('scope') == 'all' else '我的工作台' }}</span><span class="top-clock">{{ icon('clock') }}北京时间 · UTC+8</span></header>
+    <header class="topbar">
+      <span class="top-context">{{ '站点管理' if current == 'admin' or request.args.get('scope') == 'all' else '我的工作台' }}</span>
+      <div class="top-tools">
+        <span class="top-clock">{{ icon('clock') }}北京时间 · UTC+8</span>
+        <a class="top-about" href="{{ url_for('dashboard.about') }}"{% if endpoints == 'dashboard.about' %} aria-current="page"{% endif %}>{{ icon('info') }}关于</a>
+      </div>
+    </header>
     <main class="main" id="main-content" tabindex="-1">{% include '_flash.html' %}{% block content %}{% endblock %}</main>
   </div>
 </div>
+{% elif request.endpoint == 'dashboard.about' %}
+<header class="topbar public-topbar">
+  <a class="brand" href="{{ url_for('auth.login') }}">{{ brand() }}</a>
+  <a class="top-about" href="{{ url_for('auth.login') }}">返回登录</a>
+</header>
+<main class="main" id="main-content">{{ self.content() }}</main>
 {% else %}
 <div class="auth-frame">
   <div class="auth-entry">

@@ -8,7 +8,7 @@ import httpx
 from api.answer import AI
 from api.base import Account, Chaoxing, StudyResult
 from api.decode import decode_questions_info
-from api.vision import AI_PATHS, _read_image
+from api.vision import AI_PATHS, AIAnswerError, DEEPSEEK_ENDPOINT, _read_image, parse_ai_answer
 from tests.test_grouped_questions import reading_form, reading_item
 
 
@@ -34,7 +34,12 @@ def make_ai():
     return ai
 
 
-def fake_answer(protocol, answer='{"Answer":["A"]}'):
+def answer_json(*items):
+    return json.dumps({"status": "ok", "answers": items, "error": None}, ensure_ascii=False)
+
+
+def fake_answer(protocol, answer=None):
+    answer = answer_json("A") if answer is None else answer
     if protocol == "responses":
         return {"output": [{"type": "message", "content": [{"type": "output_text", "text": answer}]}]}
     if protocol == "chat_completions":
@@ -131,7 +136,7 @@ class AIVisionTests(unittest.TestCase):
 
     def test_invalid_letters_or_all_protocols_failed(self):
         answer, calls, _ = self._run_gateway(
-            lambda protocol: httpx.Response(200, json=fake_answer(protocol, '{"Answer":["Z"]}')))
+            lambda protocol: httpx.Response(200, json=fake_answer(protocol, answer_json("Z"))))
         self.assertIsNone(answer)
         self.assertEqual(len(calls), 3)
         self.assertFalse(self.ai._protocols)
@@ -151,7 +156,9 @@ class AIVisionTests(unittest.TestCase):
                 return httpx.Response(404)
             payload = json.loads(request.content)
             self.assertEqual(payload["messages"][0]["content"][0]["type"], "text")
-            return httpx.Response(200, json=fake_answer("anthropic", '{"Answer":["sample"]}'))
+            message = payload.get("system", "")
+            return httpx.Response(200, json=fake_answer("anthropic", "2" if "single digit" in message else
+                                                      answer_json("sample")))
 
         transport = httpx.MockTransport(handler)
         httpx_client = httpx.Client
@@ -160,6 +167,65 @@ class AIVisionTests(unittest.TestCase):
             self.assertTrue(self.ai.check_llm_connection())
             self.assertEqual(self.ai._query({"type": "completion", "title": "Fill", "options": ""}), "sample")
         self.assertEqual(calls, ["/v1/responses", "/v1/chat/completions", "/v1/messages", "/v1/messages"])
+
+    def test_recover_from_explicit_error_and_disguised_refusal(self):
+        self.question.update(type="completion", blank_count=2)
+        replies = {
+            "responses": '{"status":"error","answers":[],"error":"IMAGE_UNREADABLE"}',
+            "chat_completions": answer_json("1", "抱歉，识别失败。"),
+            "anthropic": answer_json("1", "2"),
+        }
+        answer, calls, _ = self._run_gateway(
+            lambda protocol: httpx.Response(200, json=fake_answer(protocol, replies[protocol])))
+        self.assertEqual(answer, "1\n2")
+        self.assertEqual([protocol for protocol, _, _ in calls], list(AI_PATHS))
+        self.assertEqual(self.ai._protocols, {True: "anthropic"})
+
+    def test_unusable_output_has_a_known_failure_code(self):
+        question = {"type": "completion", "blank_count": 2}
+        for text, code in (
+            ("看不清题目", "MODEL_FAILURE_TEXT"),
+            (answer_json("无法辨认图片", "2"), "MODEL_FAILURE_TEXT"),
+            (answer_json("1\n识别失败", "2"), "MODEL_FAILURE_TEXT"),
+            (answer_json("1"), "INVALID_ANSWER_COUNT"),
+            ('{"Answer":["1","2"]}', "INVALID_SCHEMA"),
+            ('{"status":"error","answers":[],"error":"unknown"}', "INVALID_SCHEMA"),
+            ('{"status":"ok","status":"error","answers":[],"error":null}', "INVALID_JSON"),
+            ('{"status":"error","answers":[],"error":"NO_CONFIDENT_ANSWER"}', "NO_CONFIDENT_ANSWER"),
+        ):
+            with self.subTest(code=code, text=text), self.assertRaisesRegex(AIAnswerError, f"^{code}$"):
+                parse_ai_answer(text, question, True)
+
+    def test_official_deepseek_paths_and_structured_mode(self):
+        self.ai.endpoint = DEEPSEEK_ENDPOINT + "/v1"
+        calls = []
+
+        def handler(request):
+            payload = json.loads(request.content)
+            calls.append(request.url.path)
+            if len(calls) == 1:
+                self.assertEqual(payload["text"]["format"]["type"], "json_schema")
+                return httpx.Response(200, json={"status": "incomplete"})
+            if len(calls) == 2:
+                self.assertEqual(payload["response_format"], {"type": "json_object"})
+                return httpx.Response(200, json={"choices": [{"finish_reason": "length", "message": {"content": answer_json("A")}}]})
+            self.assertEqual(request.headers["x-api-key"], "fixture-key")
+            return httpx.Response(200, json=fake_answer("anthropic"))
+
+        gateway = httpx.Client(transport=httpx.MockTransport(handler))
+        with patch("api.answer.httpx.Client", return_value=gateway), \
+                patch("api.vision._read_image", return_value=("image/png", b"fixture")):
+            result = self.ai._query(self.question)
+        self.assertEqual(result, "A")
+        self.assertEqual(calls, ["/v1/responses", "/chat/completions", "/anthropic/v1/messages"])
+
+    def test_legacy_cached_failure_is_not_used_or_written_back(self):
+        question = {"type": "completion", "title": "Fixture", "options": ""}
+        with patch("api.answer.CacheDAO") as cache, patch.object(self.ai, "_query_all", return_value=[None]) as query:
+            cache.return_value.get_cache.return_value = "识别失败"
+            self.assertEqual(self.ai.query_all([question]), [None])
+            query.assert_called_once()
+            cache.return_value.add_cache.assert_not_called()
 
     def test_image_download_failure_and_opt_out_do_not_contact_model(self):
         for enabled in (True, False):

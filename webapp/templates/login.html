@@ -8,6 +8,6 @@
   <label>密码<input type="password" name="password" autocomplete="current-password" required></label>
   <button class="btn primary full" type="submit">登录</button>
   <div class="auth-links"><span class="muted">没有账户？</span><a href="{{ url_for('auth.register') }}">使用邀请码注册</a></div>
-  <p class="legal">登录即代表你将遵守平台规则与所在机构要求。</p>
+  <p class="legal"><a href="{{ url_for('dashboard.about') }}#disclaimer">关于与使用须知</a></p>
 </form>
 {% endblock %}

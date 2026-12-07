@@ -44,11 +44,14 @@ def run(command, cwd, env):
 
 
 def main():
-    release_name = "chaoxing-webui-" + datetime.now().strftime("%Y%m%d-%H%M%S")
+    version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise ValueError("VERSION must contain a numeric major.minor.patch version")
+    release_name = f"chaoxing-webui-v{version}"
     output_dir = ROOT / "dist"
     output_dir.mkdir(exist_ok=True)
     archive_path = output_dir / (release_name + ".zip")
-    evidence = ROOT / "verification" / "web-release" / release_name
+    evidence = ROOT / "verification" / "web-release" / (release_name + datetime.now().strftime("-%Y%m%d-%H%M%S"))
     evidence.mkdir(parents=True, exist_ok=False)
     paths = [ROOT / name for name in ROOT_FILES]
     for directory in DIRECTORIES:
@@ -181,7 +184,10 @@ def main():
             # 作业答题页必须能在发布包里打开（曾因漏打包 homework_cli.py 而失效）
             with opener.open(base + "/homework", timeout=5) as response:
                 homework_html = response.read().decode()
-                assert response.status == 200 and "作业自动答题" in homework_html
+                assert response.status == 200 and "作业自动答题（测试）" in homework_html
+            with opener.open(base + "/about", timeout=5) as response:
+                about_html = response.read().decode()
+                assert response.status == 200 and version in about_html and "使用须知与免责说明" in about_html
             with opener.open(base + "/static/homework.js", timeout=5) as response:
                 assert response.status == 200 and len(response.read()) > 0
             report["http_smoke"] = {

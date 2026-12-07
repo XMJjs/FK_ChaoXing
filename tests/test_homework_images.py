@@ -22,7 +22,7 @@ from api.decode import IMAGE_MARKER, decode_questions_info  # noqa: E402
 from api.homework import HomeworkRunner  # noqa: E402
 from api.ocs_matcher import count_image_options, match_answer  # noqa: E402
 from api.vision import AI_PATHS  # noqa: E402
-from tests.test_ai_vision import fake_answer, make_ai  # noqa: E402
+from tests.test_ai_vision import answer_json, fake_answer, make_ai  # noqa: E402
 
 IMAGE_HTML = """
 <html><body><form id="form1" action="/mooc-ans/work/addStudentWorkNewWeb">
@@ -186,7 +186,7 @@ class ImageRunnerTests(unittest.TestCase):
             path = request.url.path
             calls.append(path)
             if path == "/v1/messages":
-                return httpx.Response(200, json=fake_answer("anthropic", '{"Answer":["B"]}'))
+                return httpx.Response(200, json=fake_answer("anthropic", answer_json("B")))
             return httpx.Response(404)
 
         transport = httpx.MockTransport(handler)
@@ -213,6 +213,21 @@ class ImageRunnerTests(unittest.TestCase):
         self.assertEqual(result["image_skipped"], 2)
         self.assertFalse(result["ok"])
         self.assertFalse(client.submitted)
+
+    def test_failed_text_ai_in_mixed_work_only_saves(self):
+        runner, client, _detail = self.make(["B", None])
+        runner.tiku.uses_ai = True
+        runner.options.update(random_fill=True, cover_rate=0)
+        question = client.detail["questions"][1]
+        question.pop("content_parts")
+        question["images"] = {}
+        question["options"] = "A、北京\nB、上海"
+        with patch("api.base.random_answer") as random_answer:
+            result = runner.answer_one(_Item(), submit=True)
+        random_answer.assert_not_called()
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["submitted"])
+        self.assertEqual(question["answerField"]["answer9102"], "")
 
 
 if __name__ == "__main__":

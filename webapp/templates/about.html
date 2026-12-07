@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import icon, section_icon %}
+{% block title %}关于 · 学习任务台{% endblock %}
+{% block content %}
+<div class="about-page">
+  <header class="page-head">
+    <div>
+      <h1>关于学习任务台</h1>
+      <p>Web 工作台 · <span class="mono">v{{ info.VERSION }}</span></p>
+    </div>
+    <a class="btn ghost" href="{{ info.REPOSITORY }}/releases">{{ icon('down') }}版本发布</a>
+  </header>
+  <section class="section about-section" aria-labelledby="about-development">
+    <div class="section-head"><h2 id="about-development">{{ section_icon('info') }}开发信息</h2></div>
+    <dl class="about-details">
+      <div><dt>项目开发与维护</dt><dd><a href="https://github.com/{{ info.MAINTAINER }}">{{ info.MAINTAINER }}</a> 与项目贡献者</dd></div>
+      <div><dt>原始项目</dt><dd><a href="{{ info.UPSTREAM }}">Samueli924/chaoxing</a></dd></div>
+      <div><dt>开发技术</dt><dd>Python · Flask（Web） · Tkinter（Windows）</dd></div>
+      <div><dt>开源协议</dt><dd><a href="{{ info.REPOSITORY }}/blob/main/LICENSE">GPL-3.0</a></dd></div>
+    </dl>
+    <div class="about-links">
+      <a href="{{ info.REPOSITORY }}">{{ icon('book') }}源代码</a>
+      <a href="{{ info.REPOSITORY }}/issues">{{ icon('info') }}问题反馈</a>
+    </div>
+  </section>
+  <section class="section about-section" id="disclaimer" aria-labelledby="about-notice">
+    <div class="section-head"><h2 id="about-notice">{{ section_icon('shield') }}使用须知与免责说明</h2></div>
+    <ul class="about-notices">{% for notice in info.USAGE_NOTICES %}<li>{{ notice }}</li>{% endfor %}</ul>
+  </section>
+</div>
+{% endblock %}

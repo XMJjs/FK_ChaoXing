@@ -10,6 +10,8 @@ from pathlib import Path
 
 from flask import Blueprint, abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
 
+from api import project_info
+from api.ai_setup import ANSWER_MODES, DEEPSEEK_SETUP, answer_mode, effective_answer_config, provider_choices
 from api.log_redaction import redact_text
 from api.timeutil import beijing_now, format_beijing
 from .auth import login_required
@@ -80,6 +82,11 @@ def index():
     )
     return render_template("dashboard.html", tasks=tasks, stats=stats, status=status, page=page,
                            has_next=page * per_page < total, profiles=list_profiles(g.user["id"]))
+
+
+@dashboard_bp.get("/about")
+def about():
+    return render_template("about.html", info=project_info)
 
 
 @dashboard_bp.route("/settings", methods=("GET", "POST"))
@@ -173,7 +180,10 @@ def settings():
     ) if schedule else ""
     return render_template("settings.html", config=public_config(config), profiles=profiles,
                            profile=profile, max_profiles=max_profiles,
-                           schedule_windows=schedule_windows)
+                           schedule_windows=schedule_windows, deepseek=DEEPSEEK_SETUP, answer_modes=ANSWER_MODES,
+                           answer_mode=answer_mode(config["tiku"]),
+                           bank_choices=provider_choices(config["tiku"], "bank"),
+                           custom_choices=provider_choices(config["tiku"], "custom"))
 
 
 @dashboard_bp.get("/api/profiles/<int:profile_id>/diagnose")
@@ -182,7 +192,8 @@ def diagnose_profile(profile_id):
     try:
         profile, config = load_profile(g.user["id"], profile_id)
         common = config["common"]
-        tiku = config["tiku"]
+        tiku = effective_answer_config(config["tiku"])
+        fixed_deepseek = tiku.get("service_mode") == "deepseek"
         return jsonify({"profile": profile["name"], "checks": {
             "account": bool(common.get("username") and common.get("password")) or bool(common.get("cookies")),
             "cookies": bool(common.get("cookies")),
@@ -190,7 +201,8 @@ def diagnose_profile(profile_id):
             "provider": bool(tiku.get("provider")),
             "endpoint": bool(tiku.get("endpoint") or tiku.get("url") or tiku.get("siliconflow_endpoint")),
             "model": bool(tiku.get("model") or tiku.get("siliconflow_model")),
-            "api_key": bool(tiku.get("key") or tiku.get("tokens") or tiku.get("siliconflow_key")),
+            "api_key": bool(tiku.get("key") if fixed_deepseek else
+                            tiku.get("key") or tiku.get("tokens") or tiku.get("siliconflow_key")),
         }})
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 404
@@ -203,7 +215,7 @@ def discover_courses():
         profile_id = request.args.get("profile", request.form.get("profile_id"))
         profile, config = load_profile(g.user["id"], int(profile_id) if profile_id else None)
         if request.method == "POST":
-            config = parse_form(request.form, config)
+            config = parse_form(request.form, config, account_only=True)
         from .course_service import fetch_courses
         courses = fetch_courses(config)
         return jsonify({"courses": courses})

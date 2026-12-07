@@ -4,6 +4,14 @@ All notable changes to this project are documented here.
 
 ## Unreleased
 
+## [1.2.0] - 2026-12-07
+
+- Mark homework answering as a test feature, clarify the save and submit actions, and show a risk warning before submission.
+- Add an About screen to both editions with project and upstream credits, version, license, and usage notices.
+- Unify the Windows build around `ChaoxingSolo.spec` and use versioned Web release archives.
+- Require machine-readable AI answer and failure formats; invalid or missing AI answers are not randomly filled or automatically submitted.
+- Add a three-option answer source picker (question bank, DeepSeek, other AI) to WebUI and Windows settings. DeepSeek fixes the official endpoint and deepseek-flash model, with its own API key and built-in vision.
+
 - Add homework auto-answering: a standalone `api/homework.py` protocol/runner layer, a shared `homework_cli.py` entry (also exposed as `solo.py --solo-homework`), a Web page at `/homework` with `homework_jobs` background runner, and a new「作业答题」tab in the Windows desktop assistant. Defaults to save-only; submitting requires an explicit switch, and answers are matched by the ported OCS matcher (`api/ocs_match`).
 - Homework jobs now share the per-profile activity lock with course tasks, so one account cannot run a study task and a homework job at the same time.
 - Image questions are handled explicitly: `<img>` is no longer written into the bank query text, image-only options are marked `[图片]`, and text answers are never guessed against multiple image options (letter answers still resolve by position).

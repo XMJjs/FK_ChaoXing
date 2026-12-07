@@ -3,7 +3,7 @@ import re
 
 _JWT = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b")
 _BEARER = re.compile(r"(?i)(\bBearer\s+)[A-Za-z0-9._~+/-]+=*")
-_KEY = r"(?:[A-Za-z0-9_]*(?:api[_-]?key|token|password|passwd)|auth[_-]?key|pwd|secret|authorization|cookie|set-cookie)"
+_KEY = r"(?:[A-Za-z0-9_]*(?:api[_-]?key|token|password|passwd)|deepseek_key|auth[_-]?key|pwd|secret|authorization|cookie|set-cookie)"
 _QUOTED = re.compile(r"(?i)([\"']?\b" + _KEY + r"[\"']?\s*[:=]\s*)([\"'])(.*?)(\2)")
 _PLAIN = re.compile(r"(?i)(\b" + _KEY + r"\s*[:=]\s*)(?![\"'])[A-Za-z0-9._~+/%=-]{4,}")
 _COOKIE_HEADER = re.compile(r"(?im)^(\s*(?:set-cookie|cookie)\s*:\s*).+$")

@@ -108,12 +108,12 @@ def _make_tiku(tiku_config: Dict[str, Any], config_path: Path):
     """按配置构建题库；未配置时返回 None（作业仍可列出，但无法作答）。"""
     if not tiku_config:
         return None
+    from api.ai_setup import effective_answer_config
     from api.answer import Tiku
 
-    values = dict(tiku_config)
-    if not values.get("provider"):
+    if not effective_answer_config(tiku_config).get("provider"):
         return None
-    tiku = Tiku.get_tiku_from_config(values, config_path=str(config_path))
+    tiku = Tiku.get_tiku_from_config(tiku_config, config_path=str(config_path))
     tiku.init_tiku()
     return tiku
 

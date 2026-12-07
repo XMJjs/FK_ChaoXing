@@ -82,6 +82,11 @@ button, summary { cursor: pointer; }
 .top-context { color: var(--section-ink); font-size: 13px; font-weight: 650; }
 .top-clock { display: inline-flex; align-items: center; gap: 7px; color: var(--section-ink); background: var(--section-tint); padding: 4px 9px; border-radius: 4px; font-size: 12px; }
 .top-clock .icon { width: 15px; height: 15px; }
+.top-tools { display: flex; align-items: center; gap: 12px; }
+.top-about { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 4px 8px; color: var(--muted); font-size: 13px; text-decoration: none; }
+.top-about:hover, .top-about[aria-current] { color: var(--accent-hover); text-decoration: underline; text-underline-offset: 3px; }
+.top-about .icon { width: 16px; height: 16px; }
+.topbar.public-topbar { justify-content: space-between; }
 .main { width: min(100%, 1520px); margin: 0 auto; padding: 34px clamp(20px, 4vw, 56px) 64px; min-width: 0; }
 .page-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px 24px; margin-bottom: 27px; }
 .page-head > div { min-width: 0; }
@@ -216,6 +221,18 @@ tbody tr:hover { background: #f8faf8; }
 .form-grid .wide { grid-column: 1 / -1; }
 .form-grid label, .dialog-form label, .login-form label { display: grid; gap: 6px; font-weight: 650; min-width: 0; }
 .form-grid small, .dialog-form p { color: var(--muted); font-size: 12px; font-weight: 400; }
+.ai-guide { margin-top: 14px; padding: 14px 0; border-block: 1px solid var(--soft-line); }
+.ai-guide-heading { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px 20px; }
+.ai-guide-heading h3 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 16px; }
+.ai-guide-heading h3 .icon { color: var(--section-ink); width: 18px; height: 18px; }
+.ai-guide-heading p, .ai-guide-note, .ai-guide-privacy { margin: 8px 0 0; font-size: 13px; }
+.ai-guide code { overflow-wrap: anywhere; }
+.ai-guide-steps { margin-top: 10px; padding: 8px 0; }
+.ai-guide-steps summary { color: var(--section-ink); cursor: pointer; font-weight: 650; }
+.ai-guide-steps ol { margin: 10px 0; padding-inline-start: 22px; }
+.ai-guide-steps li + li { margin-top: 6px; }
+.ai-guide-privacy { display: flex; gap: 8px; align-items: flex-start; color: var(--muted); }
+.ai-guide-privacy .icon { flex: none; width: 16px; height: 16px; }
 .form-actions { display: flex; justify-content: flex-end; margin-top: 8px; }
 .config-save { margin-bottom: 28px; }
 .switch-row { display: flex !important; align-items: center; justify-content: space-between; position: relative; min-height: 50px; gap: 12px !important; padding-block: 8px; border-bottom: 1px solid var(--soft-line); cursor: pointer; }
@@ -426,30 +443,49 @@ dialog::backdrop { background: #16241dc2; }
 @keyframes reveal-slot { from { transform: scaleX(.2); opacity: .65; } to { transform: scaleX(1); opacity: 1; } }
 @keyframes loading-course { to { transform: rotate(360deg); } }
 
-/* ---- 作业自动答题页面（workss/homework 功能专用，独立于课程任务） ---- */
-.hw-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin: 0 0 14px; }
-.hw-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted, #50635b); min-width: 220px; }
-.hw-field select { padding: 8px 10px; border: 1px solid var(--line, #d7e4dc); border-radius: 8px; background: #fff; font: inherit; color: inherit; }
+.title-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.test-label { display: inline-block; border: 1px solid #d6ba8c; border-radius: 4px; padding: 1px 7px; background: #fff4e0; color: #754515; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.hw-notice { display: flex; align-items: flex-start; gap: 11px; padding: 12px 14px; margin-bottom: 20px; border: 1px solid #e0c59d; border-radius: var(--radius); background: #fff7e9; color: #67401f; }
+.hw-notice > .icon { flex: none; margin-top: 2px; }
+.hw-notice p { margin-top: 3px; font-size: 13px; }
+.hw-notice a { color: inherit; text-underline-offset: 3px; }
+#homework-app > .section { padding-bottom: 18px; }
+#homework-app > .section + .section { border-top: 1px solid var(--soft-line); padding-top: 16px; }
+#homework-app .empty { padding: 24px 12px; }
+.hw-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.hw-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); width: min(100%, 250px); }
+.hw-toolbar > [role="status"] { align-self: center; }
 .hw-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .hw-check { width: 40px; text-align: center; }
 .hw-result { margin: 10px 0 6px; }
 .hw-result .table-wrap { margin-top: 4px; }
 .hw-log-wrap { margin-top: 12px; }
 .hw-log-wrap summary { cursor: pointer; color: var(--muted, #50635b); font-size: 13px; }
-.hw-log { margin: 8px 0 0; max-height: 320px; overflow: auto; padding: 12px; border-radius: 10px;
+.hw-log { margin: 8px 0 0; max-height: 320px; overflow: auto; padding: 12px; border-radius: var(--radius);
           background: var(--console, #202b35); color: #dfe8f2; font-size: 12px; line-height: 1.6;
-          white-space: pre-wrap; word-break: break-all; }
+          white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 720px) {
-  .hw-toolbar { flex-direction: column; align-items: stretch; }
-  .hw-actions { width: 100%; }
+  .hw-toolbar { gap: 8px; }
+  .hw-field { width: 100%; }
+  .hw-actions { width: 100%; gap: 5px; }
+  .hw-actions .btn { padding-inline: 8px; }
 }
 
-.hw-disabled { border-left: 4px solid #c9822f; background: #fff8ee; }
 .hw-disabled h2 { color: #8a491c; }
 
-/* 空结果时不要占半屏 */
-.hw-result .empty { padding: 22px 12px; }
 .hw-row-actions { white-space: nowrap; }
 /* 窄屏下状态徽章不要逐字竖排 */
 .status { white-space: nowrap; }
 @media (max-width: 720px) { .hw-result .mono { font-size: 12px; } }
+
+.about-page { max-width: 780px; }
+.about-section { border-top: 1px solid var(--line); padding-block: 20px 26px; }
+.about-details { margin: 0; }
+.about-details > div { display: grid; grid-template-columns: minmax(108px, 1fr) minmax(0, 3fr); gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--soft-line); }
+.about-details dt { font-weight: 650; }
+.about-details dd { margin: 0; overflow-wrap: anywhere; }
+.about-links { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 16px; }
+.about-links a { display: inline-flex; align-items: center; gap: 6px; }
+.about-links .icon { width: 16px; height: 16px; }
+.about-notices { margin: 0; padding-inline-start: 22px; line-height: 1.7; }
+.about-notices li + li { margin-top: 10px; }

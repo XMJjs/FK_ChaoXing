@@ -19,7 +19,7 @@ from requests.adapters import HTTPAdapter
 from tenacity import retry, stop_after_attempt, wait_fixed, retry_if_exception
 from tqdm import tqdm
 
-from api.answer import AI, Tiku, TikuFallback, TikuManual
+from api.answer import Tiku, TikuManual
 from api.answer_check import check_judgement, cut
 from api.vision import choice_letters
 from api.cipher import AESCipher
@@ -1283,14 +1283,12 @@ class Chaoxing:
         found_answers = 0
         missing_reading = False
         missing_ai_or_image = False
-        uses_ai = isinstance(self.tiku, AI) or (
-            isinstance(self.tiku, TikuFallback) and any(isinstance(p, AI) for p in self.tiku.providers)
-        )
+        uses_ai = getattr(self.tiku, "uses_ai", False) is True
         query_delay = self.kwargs.get("query_delay", 0)
         answers = self.tiku.query_all(answerable, query_delay=query_delay)
 
         if not isinstance(answers, list):
-            logger.error("题库 query_all 返回的数据格式异常，期望列表。将采用随机答案答题")
+            logger.error("题库 query_all 返回的数据格式异常，按未命中处理")
             answers = [None] * total_questions
         elif len(answers) != total_questions:
             logger.error(

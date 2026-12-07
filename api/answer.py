@@ -18,7 +18,11 @@ from urllib3 import disable_warnings, exceptions
 
 from api.answer_check import check_answer
 from api.logger import logger
-from api.vision import AI_PROTOCOLS, answer_instructions, choice_letters, encode_content, parse_ai_answer, request_ai
+from api.ai_setup import effective_answer_config
+from api.vision import (
+    AI_PROTOCOLS, AIAnswerError, answer_instructions, choice_letters, encode_content,
+    is_ai_failure_text, is_official_deepseek, parse_ai_answer, request_ai,
+)
 
 
 def _valid_answer(answer, question, provider):
@@ -147,6 +151,7 @@ class CacheDAO:
 
 
 class Tiku(ABC):
+    uses_ai = False
     CONFIG_PATH = os.path.join(os.getcwd(), "config.ini")
     DISABLE = False  # 停用标志
     SUBMIT = False  # 提交标志
@@ -251,7 +256,7 @@ class Tiku(ABC):
         # 先过缓存
         cache_dao = CacheDAO()
         answer = None if q_info.get("content_parts") else cache_dao.get_cache(q_info['title'])
-        if answer:
+        if answer and not (self.uses_ai and is_ai_failure_text(answer)):
             logger.info(f"从缓存中获取答案：{q_info['title']} -> {answer}")
             return answer.strip()
         else:
@@ -287,7 +292,7 @@ class Tiku(ABC):
                 logger.debug(f"处理后标题：{q['title']}")
 
             answer = None if q.get("content_parts") else cache_dao.get_cache(q['title'])
-            if answer:
+            if answer and not (self.uses_ai and is_ai_failure_text(answer)):
                 logger.info(f"从缓存中获取答案：{q['title']} -> {answer}")
                 results[idx] = answer.strip()
             else:
@@ -366,6 +371,7 @@ class Tiku(ABC):
                 dummy = DummyTiku(config_path=path)
                 return dummy
 
+        conf = effective_answer_config(conf)
         try:
             cls_name = conf['provider']
             if not cls_name:
@@ -457,6 +463,10 @@ class Tiku(ABC):
 
 
 class TikuFallback(Tiku):
+    @property
+    def uses_ai(self):
+        return any(getattr(provider, "uses_ai", False) is True for provider in self.providers)
+
     # 多题库回退实现，按 provider 中配置顺序依次查询。
     def __init__(self, providers=None, config_path: Optional[str] = None):
         """初始化多题库回退."""
@@ -1149,6 +1159,8 @@ class TikuAdapter(Tiku):
 
 class AI(Tiku):
     # AI大模型答题实现
+    uses_ai = True
+
     def __init__(self, config_path: Optional[str] = None) -> None:
         """初始化AI大模型答题实现."""
         super().__init__(config_path)
@@ -1157,12 +1169,7 @@ class AI(Tiku):
         self._lock = threading.Lock()
         self._protocols = {}
         self.vision_enabled = False
-
-    def _is_deepseek_v4(self) -> bool:
-        return (
-                'api.deepseek.com' in (self.endpoint or '').lower()
-                and (self.model or '').lower().startswith('deepseek-v4')
-        )
+        self.fixed_deepseek = False
 
     def _wait_for_interval(self):
         if self.last_request_time:
@@ -1180,10 +1187,10 @@ class AI(Tiku):
         parts = question.get("content_parts")
         has_images = bool(parts)
         if has_images and not self.vision_enabled:
-            logger.warning("图片题未答：AI 图片识别未启用")
+            logger.warning("图片题未答 [VISION_DISABLED]：AI 图片识别未启用")
             return None
-        if has_images and question["type"] in {"single", "multiple"} and not question["image_choice_labels"]:
-            logger.warning("图片题未答：无法识别选项字母")
+        if has_images and question["type"] in {"single", "multiple"} and not question.get("image_choice_labels"):
+            logger.warning("图片题未答 [INVALID_OPTION_LABELS]：无法识别选项字母")
             return None
         if not parts:
             options = "\n".join(re.sub(r"^[A-Z]\s*", "", item) for item in question["options"].splitlines())
@@ -1191,29 +1198,35 @@ class AI(Tiku):
         try:
             content = encode_content(parts)
         except (httpx.HTTPError, ValueError) as exc:
-            logger.warning("图片题未答：图片无法读取或超出限制（{}）", type(exc).__name__)
+            logger.warning("图片题未答 [IMAGE_INPUT_FAILED]：图片无法读取或超出限制（{}）", type(exc).__name__)
             return None
         return self._detect_protocol(content, answer_instructions(question, has_images),
-                                     lambda text: parse_ai_answer(text, question, has_images), has_images)
+                                     lambda text: parse_ai_answer(text, question, has_images), has_images,
+                                     structured=True)
 
-    def _detect_protocol(self, content, instructions, parse, has_images):
+    def _detect_protocol(self, content, instructions, parse, has_images, *, structured=False):
         cached = self._protocols.get(has_images)
         protocols = (cached, *(p for p in AI_PROTOCOLS if p != cached)) if cached else AI_PROTOCOLS
         failures = []
-        extra = {"thinking": {"type": "disabled"}} if self._is_deepseek_v4() else None
         try:
-            with httpx.Client(proxy=self.http_proxy or None, follow_redirects=False, timeout=45) as client:
+            extra = {"thinking": {"type": "disabled"}} if is_official_deepseek(self.endpoint) else None
+            with httpx.Client(proxy=self.http_proxy or None, trust_env=not self.fixed_deepseek,
+                              follow_redirects=False, timeout=45) as client:
                 for protocol in protocols:
                     self._wait_for_interval()
                     self.last_request_time = time.time()
                     try:
                         text = request_ai(client, self.endpoint, self.key, self.model,
-                                          protocol, instructions, content, extra=extra)
+                                          protocol, instructions, content, structured=structured, extra=extra)
                         result = parse(text)
                         if result:
+                            if failures:
+                                logger.debug("AI 回退至 {} ({})", protocol, "；".join(failures))
                             self._protocols[has_images] = protocol
                             return result
-                        reason = "未返回有效答案"
+                        reason = "INVALID_ANSWER"
+                    except AIAnswerError as exc:
+                        reason = str(exc)
                     except httpx.HTTPStatusError as exc:
                         reason = f"HTTP {exc.response.status_code}"
                     except (httpx.HTTPError, AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
@@ -1230,17 +1243,25 @@ class AI(Tiku):
         self.key = self._conf['key']
         self.model = self._conf['model']
         self.http_proxy = self._conf['http_proxy']
+        self.fixed_deepseek = self._conf.get("service_mode") == "deepseek"
+        if self.fixed_deepseek and not self.key:
+            logger.warning("未填写 DeepSeek API Key，已停用答题")
+            self.DISABLE = True
         self.min_interval_seconds = int(self._conf['min_interval_seconds'])
         self.vision_enabled = str(self._conf.get("ai_vision", "false")).lower() == "true"
 
     def check_llm_connection(self) -> bool:
+        if self.DISABLE:
+            return False
         with self._lock:
             return bool(self._detect_protocol(
                 [{"type": "input_text", "text": "What is 1 + 1?"}],
-                "Reply with one digit.", lambda text: text.strip() if isinstance(text, str) else "", False,
+                "Reply with the single digit 2.", lambda text: isinstance(text, str) and text.strip() == "2",
+                False,
             ))
 
 class SiliconFlow(Tiku):
+    uses_ai = True
 
     def __init__(self, config_path: Optional[str] = None):
         """初始化硅基流动大模型题库."""
@@ -1262,11 +1283,9 @@ class SiliconFlow(Tiku):
             return self._query_locked(q_info)
 
     def _query_locked(self, q_info: dict):
-        def remove_md_json_wrapper(md_str):
-            # 解析可能存在的JSON包装
-            pattern = r'^\s*```(?:json)?\s*(.*?)\s*```\s*$'
-            match = re.search(pattern, md_str, re.DOTALL)
-            return match.group(1).strip() if match else md_str.strip()
+        if q_info.get("content_parts"):
+            logger.warning("图片题未答 [VISION_UNSUPPORTED]：请使用支持视觉的 AI 服务")
+            return None
 
         # 构造请求头
         headers = {
@@ -1274,24 +1293,13 @@ class SiliconFlow(Tiku):
             "Content-Type": "application/json"
         }
 
-        # 构造系统提示词
-        system_prompt = ""
-        if q_info['type'] == "single":
-            system_prompt = "本题为单选题，请根据题目和选项选择唯一正确答案，输出的是选项的具体内容，而不是内容前的ABCD，并以JSON格式输出：示例回答：{\"Answer\": [\"正确选项内容\"]}。除此之外不要输出任何多余的内容，也不要使用MD语法。如果你使用了互联网搜索，也请不要返回搜索的结果和参考资料"
-        elif q_info['type'] == 'multiple':
-            system_prompt = "本题为多选题，请选择所有正确选项，输出的是选项的具体内容，而不是内容前的ABCD，以JSON格式输出：示例回答：{\"Answer\": [\"选项1\",\"选项2\"]}。除此之外不要输出任何多余的内容，也不要使用MD语法。如果你使用了互联网搜索，也请不要返回搜索的结果和参考资料"
-        elif q_info['type'] == 'completion':
-            system_prompt = "本题为填空题，请直接给出填空内容，以JSON格式输出：示例回答：{\"Answer\": [\"答案文本\"]}。除此之外不要输出任何多余的内容，也不要使用MD语法。如果你使用了互联网搜索，也请不要返回搜索的结果和参考资料"
-        elif q_info['type'] == 'judgement':
-            system_prompt = "本题为判断题，请回答'正确'或'错误'，以JSON格式输出：示例回答：{\"Answer\": [\"正确\"]}。除此之外不要输出任何多余的内容，也不要使用MD语法。如果你使用了互联网搜索，也请不要返回搜索的结果和参考资料"
-
         # 构造请求体
         payload = {
             "model": self.model_name,
             "messages": [
                 {
                     "role": "system",
-                    "content": system_prompt
+                    "content": answer_instructions(q_info, False)
                 },
                 {
                     "role": "user",
@@ -1319,20 +1327,16 @@ class SiliconFlow(Tiku):
             self.last_request_time = time.time()
 
             if response.status_code == 200:
-                result = response.json()
-                content = result['choices'][0]['message']['content']
-                parsed = json.loads(remove_md_json_wrapper(content))
-                answer = parsed['Answer']
-                if isinstance(answer, (list, tuple)):
-                    return "\n".join(str(item) for item in answer).strip()
-                return str(answer).strip()
-            else:
-                logger.error(f"API请求失败：{response.status_code} {response.text}")
-                return None
-
-        except Exception as e:
-            logger.error(f"硅基流动API异常：{e}")
-            return None
+                choice = response.json()["choices"][0]
+                if choice.get("finish_reason") not in {None, "stop"} or choice["message"].get("refusal"):
+                    raise AIAnswerError("INCOMPLETE_RESPONSE")
+                return parse_ai_answer(choice["message"]["content"], q_info, False)
+            logger.error("硅基流动 AI 请求失败 [HTTP {}]", response.status_code)
+        except AIAnswerError as exc:
+            logger.warning("硅基流动 AI 未作答 [{}]", exc)
+        except (requests.RequestException, AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+            logger.error("硅基流动 AI 请求失败 [{}]", type(exc).__name__)
+        return None
 
     def _init_tiku(self):
         # 从配置文件读取参数
@@ -1384,18 +1388,18 @@ class SiliconFlow(Tiku):
 
                 if response.status_code == 200:
                     result = response.json()
-                    if result.get('choices') and result['choices'][0]['message']['content']:
+                    if result.get('choices') and result['choices'][0]['message']['content'].strip() == "2":
                         logger.info(f'{self.name} 连接检查成功')
                         return True
                     else:
                         logger.error(f'{self.name} 连接检查失败：未收到有效响应')
                         return False
                 else:
-                    logger.error(f'{self.name} 连接检查失败：{response.status_code} {response.text}')
+                    logger.error(f'{self.name} 连接检查失败：HTTP {response.status_code}')
                     return False
 
             except Exception as e:
-                logger.error(f'{self.name} 连接检查失败：{e}')
+                logger.error(f'{self.name} 连接检查失败：{type(e).__name__}')
                 return False
 
 

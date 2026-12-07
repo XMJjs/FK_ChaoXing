@@ -12,13 +12,13 @@
 <p align="center">
   <a href="#web-工作台">Web 工作台</a> ·
   <a href="#windows-单人助手">Windows 单人助手</a> ·
-  <a href="#开发教程">开发教程</a>
+  <a href="#开发教程">开发教程</a> ·
+  <a href="https://github.com/XMJjs/FK_ChaoXing/releases/latest">下载新版</a>
 </p>
 
 网页版支持多配置与时段队列；Windows 版免安装，使用本机单份配置。两版均可读取课程、查看运行日志，并可选配题库或 AI 服务。
 
-两版都提供独立入口的**作业自动答题**：拉取作业列表 → 题库作答 → 保存或提交（默认只保存），
-详见 [作业自动答题](docs/HOMEWORK.md)。
+两版都提供 **作业自动答题（测试）**，默认仅保存。请复核答案后再决定是否提交。详见 [作业答题](docs/HOMEWORK.md)和 [AI 接入指南](docs/AI_SETUP.md)。
 
 ## 使用教程
 
@@ -51,6 +51,8 @@ python -m unittest discover -s tests -v
 
 Web：执行 `python setup.py`，将 `.env` 的 `CHAOXING_HOST` 设为 `127.0.0.1`，再运行 `python serve.py`。
 
-Windows：用 `python solo.py` 调试，在 PowerShell 执行 `./build_windows.ps1` 打包至 `dist/`。
+Windows：用 `python solo.py` 调试；安装 PyInstaller 后，在 PowerShell 执行 `./build_windows.ps1`，产物位于 `dist/`。
 
-基于 [Samueli924/chaoxing](https://github.com/Samueli924/chaoxing) · [GPL-3.0](LICENSE)
+## 关于与使用须知
+
+由 [XMJjs](https://github.com/XMJjs) 与贡献者维护，基于 [Samueli924/chaoxing](https://github.com/Samueli924/chaoxing)，以 [GPL-3.0](LICENSE) 发布。本项目与超星及学校无隶属关系，仅限在获得授权的账号和课程中使用。请遵守平台及学校规定，使用及其后果由使用者自行承担。

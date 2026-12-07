@@ -7,12 +7,15 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from cryptography.fernet import Fernet
+from bs4 import BeautifulSoup
 from werkzeug.security import generate_password_hash
 
 from webapp import create_app
 from webapp.config_service import DEFAULT_CONFIG, load_config, save_config, write_ini, parse_form
 from webapp.db import execute, query_one, utcnow
 from api.timeutil import BEIJING
+from api.ai_setup import effective_answer_config
+from api import project_info
 
 
 class WebAppTestCase(unittest.TestCase):
@@ -73,6 +76,60 @@ class WebAppTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("任务总览".encode(), response.data)
         self.assertEqual(self.client.get("/admin/").status_code, 403)
+
+    def test_about_lists_version_attribution_and_usage_notices(self):
+        public = self.client.get("/about")
+        self.assertEqual(public.status_code, 200)
+        for value in (project_info.VERSION, project_info.MAINTAINER, project_info.UPSTREAM,
+                      "使用须知与免责说明", "由使用者自行承担"):
+            self.assertIn(value, public.get_data(as_text=True))
+        self.login("alice", "AlicePass123")
+        about = BeautifulSoup(self.client.get("/about").data, "html.parser")
+        self.assertEqual(len(about.select("main h1")), 1)
+        self.assertEqual(about.select_one("a[aria-current=page]")["href"], "/about")
+
+    def test_answer_modes_keep_legacy_chain_and_do_not_expose_keys(self):
+        self.login("alice", "AlicePass123")
+        with self.app.app_context():
+            user_id = query_one("SELECT id FROM users WHERE username='alice'")["id"]
+            config = load_config(user_id)
+            config["tiku"].update(provider="AI, TikuYanxi", key="private-fixture-key",
+                                  deepseek_key="other-private-key")
+            save_config(user_id, config)
+        html = self.client.get("/settings").data
+        soup = BeautifulSoup(html, "html.parser")
+        select = soup.select_one('select[name="tiku.service_mode"]')
+        self.assertEqual([option.text for option in select.find_all("option")], ["题库", "DeepSeek", "其他 AI 接入"])
+        self.assertEqual(select.select_one("[selected]")["value"], "custom")
+        self.assertEqual(soup.select_one('[name="tiku_custom_provider"] [selected]')["value"], "AI, TikuYanxi")
+        self.assertIn("hidden", soup.select_one('[data-answer-mode="deepseek"]').attrs)
+        self.assertIn(b"deepseek-flash", html)
+        self.assertIn(b"https://platform.deepseek.com/top_up", html)
+        self.assertNotIn(b"private-fixture-key", html)
+        self.assertNotIn(b"other-private-key", html)
+
+    def test_deepseek_form_ignores_other_credentials_and_restores_legacy_chain(self):
+        config = {section: values.copy() for section, values in DEFAULT_CONFIG.items()}
+        config["common"].update(username="student", password="password")
+        config["tiku"].update(provider="TikuYanxi, AI", key="custom-fixture", model="custom",
+                              endpoint="https://gateway.example.test/v1", http_proxy="http://proxy.example.test")
+        with self.assertRaisesRegex(ValueError, "DeepSeek API Key"):
+            parse_form({"tiku.service_mode": "deepseek", "tiku.key": "wrong-key"}, config)
+        deepseek = parse_form({"tiku.service_mode": "deepseek", "tiku.deepseek_key": "official-fixture",
+                               "tiku.endpoint": "https://other.example.test", "tiku.model": "spoof",
+                               "tiku.key": "wrong-key", "tiku.http_proxy": "http://other.example.test"}, config)
+        runtime = effective_answer_config(deepseek["tiku"])
+        self.assertEqual((runtime["provider"], runtime["key"], runtime["ai_vision"]), ("AI", "official-fixture", "true"))
+        self.assertEqual((runtime["endpoint"], runtime["model"], runtime["http_proxy"]),
+                         ("https://api.deepseek.com", "deepseek-flash", ""))
+        legacy = parse_form({"tiku.service_mode": "custom", "tiku_custom_provider": "TikuYanxi, AI",
+                             "tiku.deepseek_key": "must-not-change"}, deepseek)["tiku"]
+        self.assertEqual(legacy["service_mode"], "")
+        self.assertEqual(legacy["deepseek_key"], "official-fixture")
+        self.assertEqual(legacy["provider"], "TikuYanxi, AI")
+        self.assertEqual(legacy["key"], "custom-fixture")
+        with self.assertRaises(ValueError):
+            parse_form({"tiku.service_mode": "bank", "tiku_bank_provider": "AI"}, deepseek)
 
     def test_admin_can_create_user_and_password_is_hashed(self):
         self.login("admin", "AdminPass123")

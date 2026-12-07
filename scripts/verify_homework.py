@@ -284,7 +284,7 @@ def check_wiring(report):
         ("def _build_homework_tab", "桌面端作业答题标签页"),
         ("def homework_refresh", "桌面端拉取列表动作"),
         ("def homework_answer", "桌面端作答动作"),
-        ('text="作业答题"', "标签页标题"),
+        ('text="作业答题（测试）"', "标签页标题"),
     ):
         if marker in gui:
             report.ok("桌面端：%s" % label)

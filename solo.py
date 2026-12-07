@@ -7,6 +7,7 @@ from pathlib import Path
 
 
 def check_ai(config_path, output_path=None):
+    from api.ai_setup import CUSTOM_PROVIDERS, effective_answer_config, provider_names
     from api.answer import Tiku
     from solo_ai import TIKU_DEFAULTS, validate_ai_config
 
@@ -23,8 +24,8 @@ def check_ai(config_path, output_path=None):
         if not config.read(config_path, encoding="utf-8"):
             return finish(2, "找不到配置文件，请先保存配置。")
         values = {**TIKU_DEFAULTS, **dict(config.items("tiku"))} if config.has_section("tiku") else dict(TIKU_DEFAULTS)
-        if values["provider"] not in {"AI", "SiliconFlow"}:
-            return finish(2, "请在 AI 答题页选择 AI 或 SiliconFlow。")
+        if not CUSTOM_PROVIDERS.keys() & set(provider_names(effective_answer_config(values)["provider"])):
+            return finish(2, "请在 AI 答题页选择 DeepSeek 或其他 AI 接入。")
         validate_ai_config(values)
     except ValueError as exc:
         return finish(2, str(exc))

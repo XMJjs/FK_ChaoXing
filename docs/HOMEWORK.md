@@ -1,4 +1,6 @@
-# 作业自动答题
+# 作业自动答题（测试）
+
+测试功能可能漏答或误答。默认仅保存，提交前请逐题复核。提交可能记录成绩且不一定能撤回，使用后果由使用者自行承担。
 
 Web 工作台与 Windows 单人助手共用同一套作业逻辑，两个入口、一份实现：
 
@@ -146,6 +148,11 @@ python homework_cli.py -c config.ini dump --work-id 123456 --dump-dir ./dump
 选择支持视觉的模型后，独立作业和章节测验会把阅读材料、题干和选项中的文字、图片按原顺序发送给配置的服务。
 首次识图依次尝试 Responses、Chat Completions、Anthropic Messages，之后优先复用识图成功的协议。
 图片读取失败、识别失败或模型返回无效选项时留空，不随机填，也不会自动交卷。
+模型按固定 JSON 返回 `status`、`answers`、`error`。日志记录 `IMAGE_UNREADABLE`（图片不可读）、
+`INSUFFICIENT_CONTEXT`（题目材料不足）、`NO_CONFIDENT_ANSWER`（无法确定）等错误码；
+解释文字、格式错误和拒答不会被写入答案，也不会被缓存。
+
+DeepSeek 的注册、充值、建密钥与两端配置步骤见 [AI 配置指南](AI_SETUP.md)。
 
 ## 7. 排障
 
