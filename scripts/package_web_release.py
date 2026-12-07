@@ -1,4 +1,5 @@
 """Build an allowlisted WebUI release and verify its extracted contents."""
+import argparse
 import hashlib
 import http.cookiejar
 import json
@@ -23,7 +24,7 @@ ROOT_FILES = (
     "homework_cli.py",
     "gunicorn.conf.py", "requirements.txt", "pyproject.toml", "Dockerfile",
     "config_template.ini", "install.sh", "start.sh", "stop.sh", "status.sh",
-    "logs.sh", "LICENSE", "VERSION", "README.md", "RELEASE_WEB.md", "CHANGELOG.md",
+    "logs.sh", "LICENSE", "VERSION", "BUILD_NUMBER", "README.md", "RELEASE_WEB.md", "CHANGELOG.md",
 )
 DIRECTORIES = ("api", "webapp", "resource", "deploy", "docs", "scripts", "tests")
 FORBIDDEN_PARTS = {"__pycache__", ".git", "venv", "var", "build", "dist", "verification"}
@@ -44,12 +45,15 @@ def run(command, cwd, env):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "dist")
+    args = parser.parse_args()
     version = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError("VERSION must contain a numeric major.minor.patch version")
     release_name = f"chaoxing-webui-v{version}"
-    output_dir = ROOT / "dist"
-    output_dir.mkdir(exist_ok=True)
+    output_dir = args.output_dir.resolve()
+    output_dir.mkdir(parents=True, exist_ok=True)
     archive_path = output_dir / (release_name + ".zip")
     evidence = ROOT / "verification" / "web-release" / (release_name + datetime.now().strftime("-%Y%m%d-%H%M%S"))
     evidence.mkdir(parents=True, exist_ok=False)

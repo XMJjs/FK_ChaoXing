@@ -3,6 +3,7 @@ from pathlib import Path
 
 
 VERSION = (Path(__file__).resolve().parent.parent / "VERSION").read_text(encoding="utf-8").strip()
+BUILD_NUMBER = int((Path(__file__).resolve().parent.parent / "BUILD_NUMBER").read_text(encoding="ascii"))
 MAINTAINER = "XMJjs"
 REPOSITORY = "https://github.com/XMJjs/FK_ChaoXing"
 UPSTREAM = "https://github.com/Samueli924/chaoxing"

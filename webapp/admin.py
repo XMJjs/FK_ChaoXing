@@ -1,7 +1,6 @@
 import hashlib
 import os
 import secrets
-import signal
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -11,7 +10,7 @@ from flask import Blueprint, flash, g, redirect, render_template, request, url_f
 
 from api.timeutil import format_beijing
 
-from .dashboard import _pid_alive
+from .dashboard import request_task_stop
 from werkzeug.security import generate_password_hash
 
 from .auth import USERNAME_RE, admin_required, validate_password
@@ -167,13 +166,7 @@ def stop_task(task_id):
         flash("任务不存在", "error")
     elif task["status"] not in {"queued", "running", "stopping"}:
         flash("该任务当前不可停止", "error")
-    else:
-        if task["pid"] and _pid_alive(task["pid"]):
-            try:
-                os.killpg(task["pid"], signal.SIGTERM)
-            except ProcessLookupError:
-                pass
-        execute("UPDATE tasks SET status='stopped', finished_at=? WHERE id=?", (utcnow(), task_id))
+    elif request_task_stop(task):
         audit("admin_task_stopped", "task", task_id, actor_user_id=g.user["id"], ip_address=request.remote_addr)
         flash(f"任务 #{task_id} 已停止", "success")
     return redirect(url_for("admin.index", tab="tasks", task_status=request.form.get("task_status", "")))

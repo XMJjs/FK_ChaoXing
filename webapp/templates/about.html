@@ -6,10 +6,28 @@
   <header class="page-head">
     <div>
       <h1>关于学习任务台</h1>
-      <p>Web 工作台 · <span class="mono">v{{ info.VERSION }}</span></p>
+      <p>Web 工作台 · <span class="mono">v{{ info.VERSION }} · Build {{ info.BUILD_NUMBER }}</span></p>
     </div>
     <a class="btn ghost" href="{{ info.REPOSITORY }}/releases">{{ icon('down') }}版本发布</a>
   </header>
+  {% if g.user %}
+  <section class="section about-section" aria-labelledby="about-updates">
+    <div class="section-head"><h2 id="about-updates">{{ section_icon('refresh') }}软件更新</h2></div>
+    <div class="about-links">
+      <form method="post" action="{{ url_for('dashboard.updates') }}" id="check-updates">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="btn ghost" type="submit">{{ icon('refresh') }}检查更新</button>
+      </form>
+      {% if g.user.role == 'admin' %}
+      <form method="post" action="{{ url_for('dashboard.download_release') }}" id="download-update" hidden>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="btn primary" type="submit">{{ icon('down') }}下载校验包</button>
+      </form>
+      {% endif %}
+      <p id="update-result" role="status" class="muted"></p>
+    </div>
+  </section>
+  {% endif %}
   <section class="section about-section" aria-labelledby="about-development">
     <div class="section-head"><h2 id="about-development">{{ section_icon('info') }}开发信息</h2></div>
     <dl class="about-details">

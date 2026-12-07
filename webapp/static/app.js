@@ -70,6 +70,32 @@ if (answerSettings) {
   answerSettings.addEventListener('change', sync);
   sync();
 }
+const updatesForm = $('#check-updates');
+if (updatesForm) updatesForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  const button = updatesForm.querySelector('button');
+  const result = $('#update-result');
+  const download = $('#download-update');
+  button.disabled = true;
+  if (download) download.hidden = true;
+  result.textContent = '正在检查…';
+  try {
+    const response = await fetch(updatesForm.action, {
+      method: 'POST', body: new FormData(updatesForm), signal: AbortSignal.timeout(15000),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || '检查更新失败。');
+    result.textContent = data.available
+      ? `可更新至 ${data.tag} · Build ${data.build}${download ? '' : '，请联系管理员更新。'}`
+      : '当前已是最新构建。';
+    if (download) download.hidden = !data.available;
+  } catch (error) {
+    result.textContent = '检查失败，请稍后重试。';
+  } finally {
+    button.disabled = false;
+  }
+});
+
 const picker=$('[data-course-picker]');
 if(picker){const button=$('#discover-courses'),results=$('#course-results'),input=$('#course-list'),tools=$('.course-tools'),count=$('#course-count'),esc=v=>String(v??'').replace(/[&<>"']/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[x]));let courses=[],manualIds=new Set();const selected=()=>new Set(input.value.split(',').map(x=>x.trim()).filter(Boolean));const sync=()=>{const visible=[...$$('input[data-course-id]:checked')].map(x=>x.dataset.courseId);const ids=[...new Set([...manualIds,...visible])];input.value=ids.join(',');count.textContent=`已选择 ${ids.length} 门课程`;};const render=()=>{const ids=selected();manualIds=new Set([...ids].filter(id=>!courses.some(c=>String(c.course_id)===id)));tools.hidden=false;results.innerHTML=courses.length?courses.map(c=>{const id=esc(c.course_id);return `<label class="course-option"><input type="checkbox" data-course-id="${id}" ${ids.has(String(c.course_id))?'checked':''}><span><strong>${esc(c.title||'未命名课程')}</strong><small>${esc(c.teacher||'教师未知')} · 课程 ID ${id} · 班级 ${esc(c.clazz_id||'—')}</small></span></label>`}).join(''):`<span class="muted">没有读取到可用课程。</span>`;$$('input[data-course-id]').forEach(x=>x.addEventListener('change',sync));sync();};button.addEventListener('click',async()=>{button.disabled=true;button.textContent='读取中…';results.setAttribute('aria-busy','true'); tools.hidden=true; results.innerHTML='<span class="loading-course"><i class="loading-indicator" aria-hidden="true"></i>正在读取课程…</span>';try{const form=document.getElementById('config-form');const r=await fetch('/api/courses',{method:'POST',body:new FormData(form),headers:{Accept:'application/json'}});const data=await r.json();if(!r.ok)throw new Error(data.error||'课程读取失败');courses=data.courses||[];render()}catch(e){results.innerHTML=`<span class="inline-error">${esc(e.message)}</span>`}finally{results.removeAttribute('aria-busy');button.disabled=false;button.textContent='获取课程'}});$('#select-all-courses')?.addEventListener('click',()=>{$$('input[data-course-id]').forEach(x=>x.checked=true);manualIds=new Set();sync()});$('#clear-courses')?.addEventListener('click',()=>{$$('input[data-course-id]').forEach(x=>x.checked=false);manualIds=new Set();sync()});}
 const box = $('.console-section');
@@ -115,6 +141,8 @@ if (box) {
       if (log.textContent !== message) log.textContent = message;
       if (atBottom) log.scrollTop = log.scrollHeight;
       exitCode.textContent = data.exit_code ?? '—';
+      $('#task-diagnostic').textContent = data.diagnostic
+        ? `${data.diagnostic}${data.pending_chapters ? `（${data.pending_chapters} 个）` : ''}` : '—';
       const finished = final.has(data.status);
       setSummary(finished ? '最近 64 KB · 任务已结束' : '最近 64 KB · 实时更新',
         finished ? 'finished' : 'live');

@@ -1,18 +1,21 @@
 import json
 import os
-import signal
 import sqlite3
 import subprocess
 import sys
 import hashlib
 import secrets
+import tempfile
+import threading
 from pathlib import Path
 
-from flask import Blueprint, abort, current_app, flash, g, jsonify, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file, url_for
 
 from api import project_info
+from api.updates import UpdateError, check_update, download_update
 from api.ai_setup import ANSWER_MODES, DEEPSEEK_SETUP, answer_mode, effective_answer_config, provider_choices
-from api.log_redaction import redact_text
+from api.log_redaction import read_log_tail, redact_text
+from api.task_result import RESULT_LABELS
 from api.timeutil import beijing_now, format_beijing
 from .auth import login_required
 from .config_service import (list_profiles, load_profile, parse_form, public_config,
@@ -20,26 +23,20 @@ from .config_service import (list_profiles, load_profile, parse_form, public_con
 from .db import active_profile_task, audit, execute, query_all, query_one, transaction, utcnow
 from .scheduler import (ProfileBusyError, _start_scheduled_task, active_window,
                         move_pending_request, parse_windows, reserve_window, roll_pending_requests)
+from .task_outcome import finish_task
+from .homework import _group_alive, _terminate_process_group, _wait_for_exit
 
 
 dashboard_bp = Blueprint("dashboard", __name__)
 FINAL = {"success", "failed", "stopped"}
 ACTIVE = {"queued", "running", "stopping"}
-
-
-def _pid_alive(pid):
-    if not pid:
-        return False
-    try:
-        os.kill(pid, 0)
-        return True
-    except (ProcessLookupError, PermissionError):
-        return False
+UPDATE_DOWNLOAD_LOCK = threading.Lock()
 
 
 def _sync_task(task):
-    if task and task["status"] in ACTIVE and task["pid"] and not _pid_alive(task["pid"]):
-        execute("UPDATE tasks SET status='failed', finished_at=? WHERE id=?", (utcnow(), task["id"]))
+    if task and task["status"] in ACTIVE and task["pid"] and not _group_alive(task["pid"]):
+        with transaction() as db:
+            finish_task(db, task["id"], "interrupted" if task["status"] == "stopping" else "process_lost")
         task = query_one("SELECT * FROM tasks WHERE id=?", (task["id"],))
     return task
 
@@ -87,6 +84,46 @@ def index():
 @dashboard_bp.get("/about")
 def about():
     return render_template("about.html", info=project_info)
+
+
+@dashboard_bp.post("/about/updates")
+@login_required
+def updates():
+    try:
+        asset = check_update("web")
+    except UpdateError as exc:
+        return jsonify(error=str(exc)), 502
+    return jsonify(tag=asset.tag, build=asset.build, available=asset.available)
+
+
+@dashboard_bp.post("/about/updates/download")
+@login_required
+def download_release():
+    if g.user["role"] != "admin":
+        abort(403)
+    if not UPDATE_DOWNLOAD_LOCK.acquire(blocking=False):
+        flash("更新包正在下载，请稍后重试。", "error")
+        return redirect(url_for("dashboard.about"))
+    output = None
+    try:
+        asset = check_update("web")
+        if not asset.available:
+            raise UpdateError("当前已是可用的最新构建。")
+        output = tempfile.TemporaryFile(mode="w+b")
+        route = download_update(asset, output)
+        response = send_file(output, as_attachment=True, download_name=asset.name,
+                             mimetype="application/zip", conditional=False)
+        response.headers["Content-Length"] = str(asset.size)
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Update-Source"] = route
+        return response
+    except (UpdateError, OSError) as exc:
+        if output is not None:
+            output.close()
+        flash(str(exc) if isinstance(exc, UpdateError) else "无法写入临时下载包。", "error")
+        return redirect(url_for("dashboard.about"))
+    finally:
+        UPDATE_DOWNLOAD_LOCK.release()
 
 
 @dashboard_bp.route("/settings", methods=("GET", "POST"))
@@ -348,10 +385,12 @@ def _launch_task(task_id, log_path, user_dir, config, environment_id, snapshot):
                  "CHAOXING_USER_AGENT": config["common"].get("user_agent", "").strip()},
         )
     except Exception:
-        execute("UPDATE tasks SET status='failed', finished_at=? WHERE id=?", (utcnow(), task_id))
+        with transaction() as db:
+            finish_task(db, task_id, "launch_failed")
         flash("任务启动失败，请查看系统日志或检查项目权限", "error")
         return redirect(url_for("dashboard.index"))
-    execute("UPDATE tasks SET status='running',pid=?,started_at=? WHERE id=?", (process.pid, utcnow(), task_id))
+    execute("UPDATE tasks SET status='running',pid=?,started_at=? WHERE id=? AND status='queued'",
+            (process.pid, utcnow(), task_id))
     audit("task_started", "task", task_id, snapshot, g.user["id"], request.remote_addr)
     flash(f"任务 #{task_id} 已启动", "success")
     return redirect(url_for("dashboard.task_detail", task_id=task_id))
@@ -383,26 +422,44 @@ def task_detail(task_id):
 def task_status(task_id):
     task = _owned_task(task_id, allow_admin=True)
     try:
-        raw = Path(task["log_path"]).read_bytes()[-65536:].decode("utf-8", errors="replace")
+        raw = read_log_tail(task["log_path"])
     except OSError:
         raw = "任务日志尚未产生"
     return jsonify({"id": task["id"], "status": task["status"], "exit_code": task["exit_code"],
                     "started_at": format_beijing(task["started_at"], fallback=None),
                     "finished_at": format_beijing(task["finished_at"], fallback=None),
-                    "log": redact_text(raw)})
+                    "outcome": task["outcome"], "pending_chapters": task["pending_chapters"],
+                    "diagnostic": RESULT_LABELS.get(task["outcome"], ""),
+                    "log": raw})
 
 
 @dashboard_bp.post("/tasks/<int:task_id>/stop")
 @login_required
 def stop_task(task_id):
     task = _owned_task(task_id, allow_admin=True)
-    if task["status"] in ACTIVE and task["pid"] and _pid_alive(task["pid"]):
-        execute("UPDATE tasks SET status='stopping' WHERE id=?", (task_id,))
-        try:
-            os.killpg(task["pid"], signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        execute("UPDATE tasks SET status='stopped',finished_at=? WHERE id=?", (utcnow(), task_id))
+    if request_task_stop(task):
         audit("task_stopped", "task", task_id, actor_user_id=g.user["id"], ip_address=request.remote_addr)
         flash(f"任务 #{task_id} 已停止", "success")
     return redirect(url_for("dashboard.task_detail", task_id=task_id))
+
+
+def request_task_stop(task):
+    task_id = task["id"]
+    if task["status"] in ACTIVE and task["pid"]:
+        cursor = execute("UPDATE tasks SET status='stopping' WHERE id=? AND status IN "
+                         "('queued','running','stopping')", (task_id,))
+        if not cursor.rowcount:
+            return False
+        try:
+            _terminate_process_group(task["pid"])
+        except (OSError, subprocess.SubprocessError):
+            current_app.logger.warning("Failed to signal course task %s", task_id)
+        if not _wait_for_exit(task["pid"], timeout=3):
+            flash("已请求停止，进程尚未退出", "error")
+            return False
+        with transaction() as db:
+            finish_task(db, task_id, "interrupted")
+        return True
+    if task["status"] == "queued":
+        flash("任务正在启动，请稍后再试。", "error")
+    return False

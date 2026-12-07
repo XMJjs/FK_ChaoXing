@@ -26,7 +26,9 @@
     </div>
     <div class="queue-window">
       <span class="sr-only">下次运行时段：</span>
-      {% if item.start %}
+      {% if item.pause_reason %}
+      <span class="muted">未安排运行</span>
+      {% elif item.start %}
       {% set begin = item.start.hour * 60 + item.start.minute %}
       {% set end = item.end.hour * 60 + item.end.minute %}
       <div class="slot-time">
@@ -39,10 +41,11 @@
       </div>
       {% else %}<span class="muted">暂无运行时段</span>{% endif %}
     </div>
-    <div class="queue-status"><span class="status {{ 'stopped' if item.queue_state == 'paused' else 'queued' }}"><i aria-hidden="true"></i>{{ item.label }}</span></div>
+    <div class="queue-status"><span class="status {{ 'stopped' if item.queue_state == 'paused' else 'queued' }}"><i aria-hidden="true"></i>{{ item.label }}</span>{% if item.failure_streak and item.queue_state == 'waiting' %}<small class="block">连续 {{ item.failure_streak }} 次未完成</small>{% endif %}</div>
     <div class="queue-actions">
       {% set commands = [('resume','恢复')] if item.queue_state == 'paused' else [('pause','暂停')] %}
-      {% for action, label in (commands + [('defer','顺延')] if item.ready else []) + [('cancel','移出队列')] %}
+      {% if not item.pause_reason %}{% set commands = commands + [('defer','顺延')] %}{% endif %}
+      {% for action, label in (commands if item.ready else []) + [('cancel','移出队列')] %}
       <form method="post" action="{{ url_for('task_queue.edit', entry_id=item.id, action=action, scope=scope) }}"{% if action == 'cancel' %} data-confirm="确认移出队列，停止后续时段的启动？已运行的任务不受影响。"{% endif %}>
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button class="btn {{ 'danger queue-remove' if action == 'cancel' else 'ghost' }}" type="submit" aria-label="{{ label }}：{{ item.name }} #{{ item.id }}">{{ icon({'resume':'play','pause':'pause','defer':'defer','cancel':'trash'}[action]) }}{{ label }}</button>

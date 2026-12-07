@@ -6,6 +6,7 @@ from api.timeutil import beijing_now
 from .auth import login_required
 from .db import audit, query_all, query_one, transaction
 from .scheduler import PENDING_RUNS, move_pending_request, reservation_window
+from .task_outcome import FAILURE_LIMIT
 
 
 queue_bp = Blueprint("task_queue", __name__)
@@ -43,8 +44,7 @@ def index():
     rows = query_all(
         "SELECT r.*,s.windows,s.enabled,p.name,p.is_active AS profile_active,u.is_active AS user_active,"
         "u.username,u.max_active_tasks,"
-        "(SELECT h.task_id FROM schedule_runs h WHERE h.schedule_id=s.id AND h.task_id IS NOT NULL "
-        "ORDER BY h.id DESC LIMIT 1) AS last_task_id,"
+        "(SELECT t.id FROM tasks t WHERE t.queue_entry_id=r.id ORDER BY t.id DESC LIMIT 1) AS last_task_id,"
         "(SELECT t.id FROM tasks t WHERE t.profile_id=p.id AND t.status IN ('queued','running','stopping') "
         "ORDER BY t.id LIMIT 1) AS busy_task, "
         "(SELECT COUNT(*) FROM tasks t WHERE t.user_id=u.id AND t.status IN ('queued','running','stopping')) AS active_count"
@@ -63,7 +63,8 @@ def index():
         elif not row["enabled"]:
             status = "未设置运行时段"
         elif row["queue_state"] == "paused":
-            status = "已暂停"
+            status = {"completed": "全部完成 · 已停止",
+                      "failures": f"连续 {FAILURE_LIMIT} 次未完成 · 已停止"}.get(row["pause_reason"], "已暂停")
         elif end is None or now >= end:
             status = "待自动顺延"
         elif now < start:
@@ -123,7 +124,10 @@ def edit(entry_id, action):
                 )
             detail["starts_at"] = start.isoformat()
             if action == "resume":
-                db.execute("UPDATE schedule_runs SET queue_state='waiting' WHERE id=?", (entry_id,))
+                db.execute("UPDATE tasks SET queue_entry_id=NULL WHERE queue_entry_id=? "
+                           "AND status IN ('queued','running','stopping')", (entry_id,))
+                db.execute("UPDATE schedule_runs SET queue_state='waiting',failure_streak=0,pause_reason=NULL "
+                           "WHERE id=?", (entry_id,))
             label = "已恢复" if action == "resume" else "已顺延"
             message = f"{label}，运行时段从 {start:%m-%d %H:%M}（北京时间）开始"
         else:

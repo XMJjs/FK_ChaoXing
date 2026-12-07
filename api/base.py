@@ -767,7 +767,7 @@ class Chaoxing:
             _resp = _session.get("https://mooc1.chaoxing.com/mooc-ans/knowledge/cards", params=cards_params)
             if _resp.status_code != 200:
                 logger.error(f"未知错误: {_resp.status_code} 正在跳过")
-                logger.error(_resp.text)
+                logger.debug("任务卡响应状态: {}", _resp.status_code)
                 return [], {}
 
             _job_list, _job_info = decode_course_card(
@@ -1149,7 +1149,7 @@ class Chaoxing:
                 except Exception as e:
                     logger.trace(f"无法检查手动锁状态: {e}")
 
-                if manual_locked:
+                if manual_locked or os.environ.get("CHAOXING_NONINTERACTIVE") == "1":
                     pbar = self._close_pbar_safe(pbar)
                 else:
                     if pbar is None:

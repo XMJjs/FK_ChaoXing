@@ -19,6 +19,7 @@
     <div><dt>当前状态</dt><dd id="task-status" aria-live="polite">{{ state(task.status) }}</dd></div>
     <div><dt>启动时间</dt><dd>{{ task.started_at|beijing_time if task.started_at else '尚未启动' }}</dd></div>
     <div><dt>退出代码</dt><dd id="exit-code">{{ task.exit_code if task.exit_code is not none else '—' }}</dd></div>
+    <div><dt>运行结果</dt><dd id="task-diagnostic" aria-live="polite">—</dd></div>
     <div><dt>独立环境</dt><dd class="mono" title="{{ task.fingerprint or 'legacy' }}">{{ (task.fingerprint or 'legacy')[:16] }}</dd></div>
   </dl>
 </section>

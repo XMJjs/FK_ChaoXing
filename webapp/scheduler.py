@@ -12,8 +12,10 @@ from pathlib import Path
 from flask import current_app
 
 from api.timeutil import BEIJING, beijing_now
+from api.log_redaction import normalize_log
 
 from .db import active_profile_task, execute, query_all, transaction, utcnow
+from .task_outcome import finish_task
 
 
 PENDING_RUNS = (
@@ -149,11 +151,8 @@ def roll_pending_requests(db, now=None, schedule_id=None):
 def _start_scheduled_task(user_id, profile_id, reservation_id, now=None):
     from .config_service import load_profile, validate_config, write_ini
 
-    profile, config = load_profile(user_id, profile_id)
-    validate_config(config)
     user_dir = Path(current_app.config["USER_DATA_DIR"]) / str(user_id)
     log_dir = user_dir / "logs"
-    log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     with transaction() as db:
         reservation = db.execute(
             "SELECT r.*,s.windows,u.max_active_tasks" + PENDING_RUNS
@@ -177,21 +176,10 @@ def _start_scheduled_task(user_id, profile_id, reservation_id, now=None):
         ).fetchone()[0]
         if active >= reservation["max_active_tasks"]:
             return None
-        snapshot = {
-            "jobs": config["common"]["jobs"],
-            "speed": config["common"]["speed"],
-            "video_mode": config["common"]["video_mode"],
-            "courses": config["common"]["course_list"],
-            "provider": config["tiku"].get("provider", ""),
-            "profile_id": profile_id,
-            "profile_name": profile["name"],
-            "scheduled_request": True,
-        }
         cursor = db.execute(
-            "INSERT INTO tasks(user_id,status,config_snapshot,fingerprint,profile_id,log_path,created_at) "
+            "INSERT INTO tasks(user_id,status,fingerprint,profile_id,log_path,created_at,queue_entry_id) "
             "VALUES(?,?,?,?,?,?,?)",
-            (user_id, "queued", json.dumps(snapshot, ensure_ascii=False),
-             secrets.token_hex(32), profile_id, "", utcnow()),
+            (user_id, "queued", secrets.token_hex(32), profile_id, "", utcnow(), reservation_id),
         )
         task_id = cursor.lastrowid
         # Move the subscription and claim its current slot in the same transaction.
@@ -206,6 +194,13 @@ def _start_scheduled_task(user_id, profile_id, reservation_id, now=None):
 
     work_dir = user_dir / f"run-{task_id}"
     try:
+        log_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        profile, config = load_profile(user_id, profile_id)
+        validate_config(config)
+        snapshot = {key: config["common"][key] for key in ("jobs", "speed", "video_mode")}
+        snapshot.update(courses=config["common"]["course_list"], provider=config["tiku"].get("provider", ""),
+                        profile_id=profile_id, profile_name=profile["name"], scheduled_request=True)
+        execute("UPDATE tasks SET config_snapshot=? WHERE id=?", (json.dumps(snapshot, ensure_ascii=False), task_id))
         work_dir.mkdir(mode=0o700)
         resource_source = Path(current_app.config["PROJECT_ROOT"]) / "resource"
         try:
@@ -231,9 +226,15 @@ def _start_scheduled_task(user_id, profile_id, reservation_id, now=None):
             env={**os.environ, "TZ": "Asia/Shanghai",
                  "CHAOXING_USER_AGENT": config["common"].get("user_agent", "").strip()},
         )
-    except Exception:
-        execute("UPDATE tasks SET status='failed',finished_at=? WHERE id=? AND status='queued'",
-                (utcnow(), task_id))
+    except Exception as exc:
+        with transaction() as db:
+            finish_task(db, task_id, "launch_failed")
+        try:
+            with log_path.open("a", encoding="utf-8") as log:
+                log.write(normalize_log(f"[{beijing_now().isoformat(timespec='seconds')}] ERROR 启动失败："
+                                        f"{type(exc).__name__}: {exc}\n"))
+        except OSError:
+            pass
         for name in ("config.ini", "cookies.txt"):
             try:
                 (work_dir / name).unlink(missing_ok=True)
@@ -246,10 +247,20 @@ def _start_scheduled_task(user_id, profile_id, reservation_id, now=None):
 
 
 def run_due_schedules(app, now=None):
-    from .homework import reap_stopping_jobs
+    from .homework import _group_alive, reap_stopping_jobs
 
     reap_stopping_jobs()
     local_now = _beijing_datetime(now)
+    # Reconcile crashed runners even when nobody is viewing the task page.
+    cutoff = (beijing_now() - timedelta(minutes=2)).isoformat(timespec="seconds")
+    for task in query_all(
+        "SELECT id,pid,status FROM tasks WHERE queue_entry_id IS NOT NULL AND "
+        "(status IN ('running','stopping') OR (status='queued' AND julianday(created_at)<julianday(?)))",
+        (cutoff,),
+    ):
+        if not _group_alive(task["pid"]):
+            with transaction() as db:
+                finish_task(db, task["id"], "interrupted" if task["status"] == "stopping" else "process_lost")
     with transaction() as db:
         roll_pending_requests(db, local_now)
     requests = query_all(
@@ -271,8 +282,8 @@ def run_due_schedules(app, now=None):
             )
         except ProfileBusyError:
             continue
-        except Exception as exc:
-            app.logger.exception("Waiting task failed to start: %s", exc)
+        except Exception:
+            app.logger.error("Scheduled task failed to start: queue_entry=%s", request["id"])
             continue
         if task_id is not None:
             started.append(task_id)

@@ -99,7 +99,7 @@
     <input type="hidden" name="action" value="schedule">
     <input type="hidden" name="profile_id" value="{{ profile.id }}">
     <label>时段列表<textarea class="mono" name="schedule_windows" rows="4" placeholder="14:00-15:00&#10;17:00-17:30">{{ schedule_windows }}</textarea><small>每行一个时段，格式为 HH:MM-HH:MM</small></label>
-    <details class="schedule-details"><summary>查看启动规则</summary><ul><li>仅保存时段不会启动。手动启动一次后，各时段会重复执行，直到暂停或移出队列。</li><li>每个时段最多启动一次。仍有任务在运行时不会并发，时段结束也不会中断任务。</li><li>清空时段会暂停现有队列；未设时段时，手动启动按即时任务处理。</li></ul></details>
+    <details class="schedule-details"><summary>查看启动规则</summary><ul><li>仅保存时段不会启动。手动启动后，队列按时段运行；全部完成或连续 3 次失败或未完成时自动停止。</li><li>每个时段最多启动一次。仍有任务在运行时不会并发，时段结束也不会中断任务。</li><li>清空时段会暂停现有队列；未设时段时，手动启动按即时任务处理。</li></ul></details>
     <div class="form-actions"><button class="btn primary" type="submit">保存运行时段</button></div>
   </form>
 </section>

@@ -20,6 +20,7 @@ from api.base import Chaoxing, Account, SessionManager, StudyResult
 from api.exceptions import LoginError, InputFormatError
 from api.logger import logger
 from api.notification import Notification
+from api.task_result import RESULT_ENV, write_result
 from api.live import Live
 from api.live_process import LiveProcessor
 from api.process import increase_learning_count_for_course
@@ -439,9 +440,7 @@ def process_job(
                 _force_full_playback=replay_all_videos,
             )
         if video_result.is_failure():
-            logger.warning(
-                f"出现异常任务 -> 任务章节: {course['title']} 任务ID: {job['jobid']}, 已跳过"
-            )
+            logger.warning("任务点未完成：{} · {} · {}", course["title"], job["jobid"], video_result.name)
         return video_result
     # 文档任务
     elif job["type"] == "document":
@@ -549,13 +548,14 @@ class JobProcessor:
                 logger.info("Queue shut down")
                 return
 
-            task.result = process_chapter(
-                self.chaoxing,
-                task.course,
-                task.point,
-                self.speed,
-                self.replay_all_videos,
-            )
+            try:
+                task.result = process_chapter(
+                    self.chaoxing, task.course, task.point, self.speed, self.replay_all_videos,
+                )
+            except Exception as exc:
+                logger.error("章节处理异常 {} - {}: {}: {}", task.course["title"],
+                             task.point["title"], type(exc).__name__, exc)
+                task.result = ChapterResult.ERROR
 
             match task.result:
                 case ChapterResult.SUCCESS:
@@ -745,8 +745,25 @@ def format_time(num, suffix='', divisor=''):
     return f"{mins:02d}:{sec:02d}"
 
 
+def unconfirmed_chapters(chaoxing, course_batches):
+    pending = 0
+    for course, ids in course_batches:
+        refreshed = chaoxing.get_course_point(course["courseId"], course["clazzId"], course["cpi"])
+        points = {str(point["id"]): point for point in refreshed["points"]}
+        # Missing rows, newly discovered tasks, and locked chapters are not confirmations.
+        for point_id in ids | points.keys():
+            point = points.get(point_id, {})
+            if (not point or point.get("need_unlock") or
+                    not (point.get("has_finished") or str(point.get("jobCount")) == "0")):
+                pending += 1
+                logger.warning("章节未获平台完成确认: {} - {}", course["title"], point.get("title", point_id))
+    return pending
+
+
 def main():
     """主程序入口"""
+    result_path = os.environ.get(RESULT_ENV)
+    outcome, pending = "failed", 0
     try:
         interactive_runtime_options = should_prompt_runtime_options()
         # 初始化配置
@@ -774,6 +791,7 @@ def main():
         # 检查当前登录状态
         _login_state = chaoxing.login(login_with_cookies=common_config.get("use_cookies", False))
         if not _login_state["status"]:
+            outcome = "login_failed"
             raise LoginError(_login_state["msg"])
 
         if interactive_runtime_options:
@@ -783,31 +801,53 @@ def main():
         all_course = chaoxing.get_course_list()
 
         # 过滤要学习的课程
-        course_task = filter_courses(all_course, common_config.get("course_list"))
+        try:
+            course_task = filter_courses(all_course, common_config.get("course_list"))
+        except InputFormatError:
+            outcome = "no_courses"
+            raise
+        if result_path:
+            selected = {str(item).strip().lower() for item in common_config.get("course_list") or []}
+            if not course_task or (
+                not selected.intersection({"all", "*"})
+                and selected.difference(str(course["courseId"]) for course in course_task)
+            ):
+                outcome = "no_courses"
+                raise RuntimeError("部分或全部指定课程未读取到，无法确认全部完成")
 
         # 开始学习
         logger.info(f"课程列表过滤完毕, 当前课程任务数量: {len(course_task)}")
 
-        _old_format_sizeof = tqdm.format_sizeof
-        tqdm.format_sizeof = format_time
-
-        tasks = []
+        tasks, course_batches = [], []
         for course in course_task:
             logger.info(f"正在读取课程章节: {course['title']}")
             point_list = chaoxing.get_course_point(
                 course["courseId"], course["clazzId"], course["cpi"]
             )
+            if result_path:
+                if not point_list["points"]:
+                    outcome = "no_courses"
+                    raise RuntimeError(f"课程未返回章节：{course['title']}")
+                course_batches.append((course, {str(point["id"]) for point in point_list["points"]}))
             for i, point in enumerate(point_list["points"]):
                 task = ChapterTask(point=point, index=i, course=course)
                 tasks.append(task)
 
         # 全局并发执行所有课程的任务点
         p = JobProcessor(chaoxing, tasks, common_config)
-        p.run()
-
-        tqdm.format_sizeof = _old_format_sizeof
+        _old_format_sizeof = tqdm.format_sizeof
+        tqdm.format_sizeof = format_time
+        try:
+            p.run()
+        finally:
+            tqdm.format_sizeof = _old_format_sizeof
 
         failed_tasks = getattr(p, "failed_tasks", [])
+        if result_path:
+            pending = unconfirmed_chapters(chaoxing, course_batches)
+            if pending:
+                outcome = "incomplete"
+                raise RuntimeError(f"仍有 {pending} 个章节未获平台完成确认")
         if failed_tasks:
             raise RuntimeError(
                 f"仍有 {len(failed_tasks)} 个章节任务失败或未获平台完成确认，请查看日志后重试。"
@@ -823,22 +863,36 @@ def main():
                 increase_learning_count_for_course(chaoxing, course, common_config)
             logger.info("所有课程章节学习次数增加完成")
             notification.send("chaoxing : 所有课程章节学习次数增加完成")
+        outcome = "completed"
 
     except SystemExit as e:
         if e.code != 0:
             logger.error(f"错误: 程序异常退出, 返回码: {e.code}")
         sys.exit(e.code)
     except KeyboardInterrupt as e:
+        outcome = "interrupted"
         logger.error(f"错误: 程序被用户手动中断, {e}")
     except BaseException as e:
         logger.error(f"错误: {type(e).__name__}: {e}")
-        logger.error(traceback.format_exc())
+        logger.debug(traceback.format_exc())
         try:
             notification.send(f"chaoxing : 出现错误 {type(e).__name__}: {e}\n{traceback.format_exc()}")
         except Exception:
             pass  # 如果通知发送失败，忽略异常
-        raise e
+        raise
+    finally:
+        if result_path:
+            write_result(result_path, outcome, pending)
+
+
+def run_cli():
+    try:
+        main()
+    except Exception:
+        if not os.environ.get(RESULT_ENV):
+            raise
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":
-    main()
+    run_cli()

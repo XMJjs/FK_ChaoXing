@@ -40,6 +40,7 @@ from flask import (
     request,
 )
 
+from api.log_redaction import read_log_tail
 from .auth import login_required
 from .config_service import load_profile, write_ini
 from .db import active_profile_run, execute, query_all, query_one, transaction, utcnow
@@ -50,8 +51,6 @@ VALID_ACTIONS = {"list", "answer"}
 # 活动状态：stopping 表示「已请求停止但子进程尚未确认退出」，此时仍占用配置
 ACTIVE_STATUSES = ("queued", "running", "stopping")
 LOG_TAIL_LIMIT = 200_000
-# loguru 的 ANSI 颜色码（\x1b[32m 等），落库/返回给页面之前必须剥掉
-_ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # 僵尸任务回收阈值：超过该分钟数仍处于 queued/running/stopping，视为进程已死
 STALE_JOB_MINUTES = 30
 # 停止时等待子进程退出的上限（秒）：确认退出后才写终态并释放占用。
@@ -558,13 +557,9 @@ def job_log(job_id: int):
     if not job["log_path"] or not path.exists():
         return jsonify({"ok": True, "log": ""})
     try:
-        with path.open("r", encoding="utf-8", errors="replace") as handle:
-            handle.seek(max(0, path.stat().st_size - LOG_TAIL_LIMIT))
-            text = handle.read()
+        text = read_log_tail(path, LOG_TAIL_LIMIT)
     except OSError:
         text = ""
-    # loguru 带 ANSI 颜色码，直接塞进 <pre> 会显示成 [32m…[0m；统一剥掉
-    text = _ANSI_PATTERN.sub("", text)
     # 本机绝对路径换成语义化占位，避免把用户目录结构暴露在页面上
     user_dir = str(Path(current_app.config["USER_DATA_DIR"]))
     project_dir = str(current_app.config.get("PROJECT_ROOT", ""))

@@ -65,7 +65,10 @@ class DesktopHistoryTests(unittest.TestCase):
         self.assertEqual(self.app.history_entries[0]["started_at"], "2026-11-30 08:30:00")
 
     def test_finished_task_archives_log_and_updates_history(self):
+        from api.task_result import write_result
+
         _started, _popen, process = self.start()
+        write_result(self.app.task_log_path.with_suffix(".result.json"), "completed")
         self.app.task_log.write("fixture log line\n")
         self.app.task_log.flush()
         process.poll.return_value = 0

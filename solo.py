@@ -118,6 +118,9 @@ def main():
         del sys.argv[index:index + 2]
         stream = open(log_path, "w", encoding="utf-8", buffering=1)
         sys.stdout = sys.stderr = stream
+        if "--solo-worker" in sys.argv:
+            from api.task_result import RESULT_ENV
+            os.environ[RESULT_ENV] = str(Path(log_path).with_suffix(".result.json"))
     if any(flag in sys.argv for flag in ("--solo-worker", "--solo-courses", "--solo-ai-check", "--solo-homework")):
         os.environ["CHAOXING_NONINTERACTIVE"] = "1"
         if sys.stdout is None:
@@ -154,7 +157,7 @@ def main():
     if "--solo-worker" in sys.argv:
         sys.argv.remove("--solo-worker")
         import main as cli
-        cli.main()
+        cli.run_cli()
         return
 
     if "-h" in sys.argv or "--help" in sys.argv:

@@ -131,6 +131,14 @@ def init_db():
         db.execute("ALTER TABLE tasks ADD COLUMN fingerprint TEXT")
     if "profile_id" not in task_columns:
         db.execute("ALTER TABLE tasks ADD COLUMN profile_id INTEGER")
+    for name, definition in (
+        ("queue_entry_id", "INTEGER"),
+        ("outcome", "TEXT"),
+        ("pending_chapters", "INTEGER NOT NULL DEFAULT 0"),
+    ):
+        if name not in task_columns:
+            db.execute(f"ALTER TABLE tasks ADD COLUMN {name} {definition}")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_tasks_queue_entry ON tasks(queue_entry_id,id DESC)")
     # Migrate the legacy one-config-per-user record to a named default profile.
     legacy = db.execute("SELECT user_id, encrypted_config, updated_at FROM user_configs").fetchall()
     for user_id, encrypted_config, updated_at in legacy:
@@ -185,6 +193,12 @@ def init_db():
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_schedule_pending ON schedule_runs(schedule_id) "
         "WHERE queue_state IS NOT NULL"
     )
+    for name, definition in (
+        ("failure_streak", "INTEGER NOT NULL DEFAULT 0"),
+        ("pause_reason", "TEXT"),
+    ):
+        if name not in run_columns:
+            db.execute(f"ALTER TABLE schedule_runs ADD COLUMN {name} {definition}")
     db.commit()
 
 

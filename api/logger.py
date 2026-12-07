@@ -1,3 +1,4 @@
+import os
 import sys
 
 from loguru import logger
@@ -46,5 +47,9 @@ def beijing_redact_record(record):
 
 logger.configure(patcher=beijing_redact_record)
 logger.remove()
-logger.add(tqdm_sink, colorize=True, enqueue=False, diagnose=False)
-logger.add("chaoxing.log", rotation="10 MB", level="TRACE", diagnose=False)
+if os.environ.get("CHAOXING_NONINTERACTIVE") == "1" and sys.stderr is not None:
+    logger.add(sys.stderr, level="INFO", colorize=False, diagnose=False,
+               format="{time:YYYY-MM-DD HH:mm:ss.SSS Z} | {level: <7} | {name}:{function} | {message}")
+else:
+    logger.add(tqdm_sink, colorize=True, enqueue=False, diagnose=False)
+    logger.add("chaoxing.log", rotation="10 MB", retention="14 days", level="DEBUG", diagnose=False)

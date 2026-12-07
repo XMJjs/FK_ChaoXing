@@ -5,7 +5,7 @@ a = Analysis(
     ['solo.py'],
     pathex=[],
     binaries=[],
-    datas=[('resource', 'resource'), ('solo_config_template.ini', '.'), ('VERSION', '.')],
+    datas=[('resource', 'resource'), ('solo_config_template.ini', '.'), ('VERSION', '.'), ('BUILD_NUMBER', '.')],
     hiddenimports=['tkinter', 'homework_cli', 'api.homework', 'api.ocs_matcher', 'api.ocs_match'],
     hookspath=[],
     hooksconfig={},

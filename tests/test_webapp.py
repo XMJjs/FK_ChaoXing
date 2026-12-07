@@ -404,7 +404,7 @@ class WebAppTestCase(unittest.TestCase):
             )
         from webapp.scheduler import run_due_schedules
         with patch("webapp.scheduler.subprocess.Popen", return_value=Mock(pid=43212)) as start, \
-             patch.object(Path, "symlink_to"):
+             patch.object(Path, "symlink_to"), patch("webapp.homework._group_alive", return_value=True):
             with self.app.app_context():
                 now = datetime(2026, 11, 4, 14, 30, tzinfo=BEIJING)
                 self.assertEqual(run_due_schedules(self.app, now), [])
@@ -557,6 +557,41 @@ class WebAppTestCase(unittest.TestCase):
             self.assertEqual(run_due_schedules(self.app, datetime(2026, 11, 4, 14, 0, tzinfo=BEIJING)), [])
             row = query_one("SELECT queue_state,window_index,task_id FROM schedule_runs WHERE id=?", (entry_id,))
             self.assertEqual(tuple(row), ("waiting", 1, None))
+
+    def test_queue_stops_on_third_launch_failure_and_can_resume(self):
+        from webapp.scheduler import run_due_schedules
+
+        entry_id = self.enqueue_for_alice()
+        with self.app.app_context(), patch("webapp.scheduler.subprocess.Popen", side_effect=OSError("fixture")), \
+             patch.object(Path, "symlink_to"), self.assertLogs(self.app.logger, level="ERROR"):
+            for slot in ("2026-11-04T14:00", "2026-11-04T17:00", "2026-11-05T14:00", "2026-11-05T17:00"):
+                self.assertEqual(run_due_schedules(self.app, datetime.fromisoformat(slot + "+08:00")), [])
+            detail = query_one("SELECT queue_state,failure_streak,pause_reason FROM schedule_runs WHERE id=?",
+                               (entry_id,))
+            self.assertEqual(tuple(detail), ("paused", 3, "failures"))
+        with patch("webapp.task_queue.beijing_now", return_value=datetime(2026, 11, 5, 18, tzinfo=BEIJING)):
+            self.client.post(f"/queue/{entry_id}/resume", data={"csrf_token": self.csrf()})
+        with self.app.app_context():
+            detail = query_one("SELECT queue_state,failure_streak,pause_reason FROM schedule_runs WHERE id=?",
+                               (entry_id,))
+            self.assertEqual(tuple(detail), ("waiting", 0, None))
+
+    def test_completion_pauses_only_its_own_queue_entry(self):
+        from webapp.scheduler import run_due_schedules
+        from webapp.task_outcome import finish_task
+        from webapp.db import transaction
+
+        entry_id = self.enqueue_for_alice()
+        with self.app.app_context(), patch("webapp.scheduler.subprocess.Popen", return_value=Mock(pid=43212)), \
+             patch.object(Path, "symlink_to"):
+            task_id, = run_due_schedules(self.app, datetime(2026, 11, 4, 14, tzinfo=BEIJING))
+            with transaction() as db:
+                finish_task(db, task_id, "completed", 0)
+                finish_task(db, task_id, "failed", 1)
+            self.assertEqual(run_due_schedules(self.app, datetime(2026, 11, 4, 17, tzinfo=BEIJING)), [])
+            row = query_one("SELECT queue_state,failure_streak,pause_reason FROM schedule_runs WHERE id=?", (entry_id,))
+            self.assertEqual(tuple(row), ("paused", 0, "completed"))
+        self.assertIn("全部完成 · 已停止".encode(), self.client.get("/queue").data)
 
     def test_queue_pause_defer_resume_and_cancel(self):
         from webapp.scheduler import run_due_schedules

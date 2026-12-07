@@ -4,14 +4,18 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import uuid
 import webbrowser
 from pathlib import Path
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from api import project_info
+from api.log_redaction import normalize_log
+from api.task_result import RESULT_LABELS, clear_result, read_result
+from api.updates import UpdateError, check_update, download_update
 from api.ai_setup import (
     ANSWER_MODES, CUSTOM_PROVIDERS, DEEPSEEK_SETUP, answer_mode, apply_answer_selection,
     effective_answer_config, provider_choices, provider_names,
@@ -131,6 +135,7 @@ class SoloWindow:
         self.output_queue = queue.Queue()
         self.course_results = queue.Queue()
         self.ai_results = queue.Queue()
+        self.update_results = queue.Queue()
         self.homework_results = queue.Queue()
         self.worker_lock = threading.Lock()
         self.closed = threading.Event()
@@ -411,7 +416,7 @@ class SoloWindow:
 
     def _build_about_tab(self, parent):
         body = self._scroll_body(parent)
-        development = self._panel(body, "开发信息", f"学习通单人助手 · v{project_info.VERSION}", tone="Sky")
+        development = self._panel(body, "开发信息", f"学习通单人助手 · v{project_info.VERSION} · Build {project_info.BUILD_NUMBER}", tone="Sky")
         development.pack(fill="x", pady=(0, 14))
         for label, value in (
             ("项目开发与维护", f"{project_info.MAINTAINER} 与项目贡献者"),
@@ -432,12 +437,69 @@ class SoloWindow:
             ("问题反馈", project_info.REPOSITORY + "/issues"),
         ):
             ttk.Button(links, text=label, command=lambda target=url: webbrowser.open(target)).pack(side="left", padx=(0, 8))
+        update = ttk.Frame(development, style="Panel.TFrame")
+        update.pack(fill="x", pady=(10, 0))
+        self.update_button = ttk.Button(update, text="检查更新", command=self._check_update)
+        self.update_button.pack(side="left")
+        self.update_label = ttk.Label(development, style="Panel.TLabel", wraplength=600, justify="left")
+        self.update_label.pack(fill="x", pady=(4, 0))
         notices = self._panel(body, "使用须知与免责说明", tone="Peach")
         notices.pack(fill="x")
         for text in project_info.USAGE_NOTICES:
             label = ttk.Label(notices, text=text, style="Panel.TLabel", wraplength=670, justify="left")
             label.pack(fill="x", pady=(4, 8))
             label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(260, event.width - 4)))
+
+    def _check_update(self):
+        self.update_button.configure(state="disabled")
+        self.update_label.configure(text="正在检查…")
+
+        def check():
+            try:
+                self.update_results.put(("checked", check_update("windows")))
+            except UpdateError as exc:
+                self.update_results.put(("error", str(exc)))
+
+        threading.Thread(target=check, daemon=True).start()
+
+    def _update_finished(self, state, value):
+        self.update_button.configure(state="normal")
+        if state != "checked":
+            self.update_label.configure(text=value)
+            return
+        asset = value
+        if not asset.available:
+            self.update_label.configure(text="当前已是最新构建。")
+            return
+        self.update_label.configure(text=f"可更新至 {asset.tag} · Build {asset.build}")
+        target = filedialog.asksaveasfilename(
+            parent=self.root, title="下载更新包", defaultextension=".exe",
+            initialfile=f"ChaoxingSolo-{asset.tag}-build{asset.build}.exe",
+            filetypes=[("Windows 程序", "*.exe")],
+        )
+        if not target:
+            return
+        target = Path(target).resolve()
+        if target == Path(sys.executable).resolve():
+            self.update_label.configure(text="不能覆盖当前运行中的程序，请选择其他位置。")
+            return
+        self.update_button.configure(state="disabled")
+        self.update_label.configure(text="正在下载并校验…")
+
+        def download():
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(mode="w+b", dir=target.parent, delete=False) as output:
+                    temporary = output.name
+                    route = download_update(asset, output)
+                os.replace(temporary, target)
+                self.update_results.put(("done", f"校验通过（{route}）：{target}"))
+            except (OSError, UpdateError):
+                self.update_results.put(("error", "无法下载、校验或保存更新包，请重试。"))
+            finally:
+                clear_result(temporary)
+
+        threading.Thread(target=download, daemon=True).start()
 
     # ---- 作业答题：列表 / 作答 / 结果 ----
     def _update_homework_mode(self, *_args):
@@ -465,6 +527,9 @@ class SoloWindow:
             button.configure(state="disabled" if busy or not has_items else "normal")
 
     def _homework_append(self, line):
+        line = normalize_log(line).strip()
+        if not line:
+            return
         self.homework_log_text.configure(state="normal")
         self.homework_log_text.insert("end", line + "\n")
         line_count = int(self.homework_log_text.index("end-1c").split(".")[0])
@@ -1578,6 +1643,11 @@ class SoloWindow:
         self.current_history_id = None
 
     def _poll_process(self):
+        while True:
+            try:
+                self._update_finished(*self.update_results.get_nowait())
+            except queue.Empty:
+                break
         if self.task_log is not None:
             try:
                 for line in self.task_log.readlines():
@@ -1606,8 +1676,15 @@ class SoloWindow:
                 break
         if self.process and self.process.poll() is not None:
             code = self.process.returncode
-            status = "stopped" if self.stop_requested else ("success" if code == 0 else "failed")
-            self._set_status(f"任务已结束（退出码 {code}）", status)
+            result_path = self.task_log_path.with_suffix(".result.json") if self.task_log_path else None
+            outcome, pending = read_result(result_path, code)
+            clear_result(result_path)
+            if self.stop_requested:
+                outcome, pending = "interrupted", 0
+            status = {"completed": "success", "interrupted": "stopped"}.get(outcome, "failed")
+            message = RESULT_LABELS[outcome] + (f"（{pending} 个）" if pending else "")
+            self._set_status(message, status)
+            self._append_log(f"{message} · 退出码 {code}")
             self.start_button.configure(state="normal")
             self.stop_button.configure(state="disabled")
             self.process = None
@@ -1618,6 +1695,9 @@ class SoloWindow:
         self.after_id = self.root.after(250, self._poll_process)
 
     def _append_log(self, line):
+        line = normalize_log(line).strip()
+        if not line:
+            return
         self.log_text.configure(state="normal")
         self.log_text.insert("end", line + "\n")
         line_count = int(self.log_text.index("end-1c").split(".")[0])
