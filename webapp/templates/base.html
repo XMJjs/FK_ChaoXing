@@ -55,6 +55,21 @@
 </div>
 {% endif %}
 {% if g.user %}
+<dialog id="software-update" aria-labelledby="software-update-title"
+        data-check="{{ url_for('dashboard.updates') }}" data-status="{{ url_for('dashboard.update_status') }}"
+        data-install="{{ url_for('dashboard.install_release') if g.user.role == 'admin' else '' }}"
+        data-about="{{ url_for('dashboard.about') }}" data-csrf="{{ csrf_token }}">
+  <div class="dialog-form">
+    <h2 id="software-update-title">软件更新</h2>
+    <p id="software-update-message" role="status"></p>
+    <pre id="software-update-notes" hidden></pre>
+    <div class="dialog-actions">
+      <form method="dialog"><button class="btn ghost" id="software-update-close" type="submit">关闭</button></form>
+      <a class="btn ghost" id="software-update-about" href="{{ url_for('dashboard.about') }}" hidden>查看更新</a>
+      <button class="btn primary" id="software-update-install" type="button" hidden>{{ icon('down') }}安装并重启</button>
+    </div>
+  </div>
+</dialog>
 <dialog id="confirm-action" aria-labelledby="confirm-title" aria-describedby="confirm-message">
   <form method="dialog" class="dialog-form confirm-form">
     <span class="confirm-symbol">{{ icon('alert') }}</span>

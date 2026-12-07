@@ -44,6 +44,7 @@ from api.log_redaction import read_log_tail
 from .auth import login_required
 from .config_service import load_profile, write_ini
 from .db import active_profile_run, execute, query_all, query_one, transaction, utcnow
+from .update_state import maintenance
 
 homework_bp = Blueprint("homework", __name__)
 
@@ -420,13 +421,16 @@ def create_job():
         }), 500
 
     try:
-        cursor = execute(
-            "INSERT INTO homework_jobs(user_id,profile_id,action,params,status,created_at)"
-            " VALUES(?,?,?,?,?,?)",
-            (g.user["id"], profile["id"], action,
-             json.dumps(params, ensure_ascii=False), "queued", utcnow()),
-        )
-        job_id = cursor.lastrowid
+        with transaction() as db:
+            if maintenance():
+                return jsonify(ok=False, error="软件正在更新，作业任务没有启动。"), 503
+            cursor = db.execute(
+                "INSERT INTO homework_jobs(user_id,profile_id,action,params,status,created_at)"
+                " VALUES(?,?,?,?,?,?)",
+                (g.user["id"], profile["id"], action,
+                 json.dumps(params, ensure_ascii=False), "queued", utcnow()),
+            )
+            job_id = cursor.lastrowid
     except sqlite3.IntegrityError:
         # 唯一索引兜底：并发请求里只有一个能插入成功
         running = _active_job(g.user["id"])

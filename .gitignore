@@ -35,6 +35,7 @@ logs/
 build/
 dist/
 verification/
+/.web-update/
 *.exe
 *.zip
 *.sha256

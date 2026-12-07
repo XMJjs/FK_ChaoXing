@@ -16,6 +16,7 @@ from webapp.db import execute, query_one, utcnow
 from api.timeutil import BEIJING
 from api.ai_setup import effective_answer_config
 from api import project_info
+from api.updates import ReleaseAsset
 
 
 class WebAppTestCase(unittest.TestCase):
@@ -76,6 +77,24 @@ class WebAppTestCase(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn("任务总览".encode(), response.data)
         self.assertEqual(self.client.get("/admin/").status_code, 403)
+
+    def test_install_update_rejects_unauthorized_and_busy_requests(self):
+        self.app.config.update(MANAGED_UPDATES=True, PROJECT_ROOT=self.temp.name)
+        endpoint = "/about/updates/install"
+        self.login("alice", "AlicePass123")
+        self.assertEqual(self.client.post(endpoint, data={"csrf_token": self.csrf()}).status_code, 403)
+        self.client.post("/logout", data={"csrf_token": self.csrf()})
+        self.login("admin", "AdminPass123")
+        self.assertEqual(self.client.post(endpoint).status_code, 400)
+        with self.app.app_context():
+            admin_id = query_one("SELECT id FROM users WHERE role='admin'")["id"]
+            execute("INSERT INTO tasks(user_id,status,log_path,created_at) VALUES(?,'running',?,?)",
+                    (admin_id, "fixture.log", utcnow()))
+        asset = ReleaseAsset("v" + project_info.VERSION, project_info.BUILD_NUMBER + 1, "update.zip", 1, "0" * 64)
+        with patch("webapp.dashboard._web_update", return_value=asset):
+            response = self.client.post(endpoint, data={"csrf_token": self.csrf(), "tag": asset.tag, "build": asset.build})
+        self.assertEqual(response.status_code, 409)
+        self.assertFalse((Path(self.temp.name) / ".web-update").exists())
 
     def test_about_lists_version_attribution_and_usage_notices(self):
         public = self.client.get("/about")

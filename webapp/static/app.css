@@ -308,6 +308,20 @@ dialog { width: min(440px, calc(100% - 32px)); max-height: calc(100dvh - 32px); 
 dialog::backdrop { background: #16241dc2; }
 .dialog-form { display: grid; gap: 16px; padding: 24px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+#software-update { width: min(580px, calc(100% - 32px)); }
+#software-update .dialog-actions { flex-wrap: wrap; }
+#software-update-notes {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px;
+  margin: 0;
+  max-height: min(48dvh, 360px);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: 14px;
+}
 .confirm-form { gap: 12px; }
 .confirm-form p { font-size: 14px; overflow-wrap: anywhere; }
 .confirm-form .btn.danger { background: #a13a42; border-color: #a13a42; color: var(--white); }

@@ -109,6 +109,10 @@ def _parse_cookies(value):
 
 
 def main():
+    if "--solo-install-staged" in sys.argv:
+        from solo_update import apply_staged
+
+        raise SystemExit(apply_staged())
     app_dir = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
     os.chdir(app_dir)
 

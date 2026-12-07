@@ -7,12 +7,14 @@ import hashlib
 import secrets
 import tempfile
 import threading
+import time
+from dataclasses import asdict
 from pathlib import Path
 
 from flask import Blueprint, abort, current_app, flash, g, jsonify, redirect, render_template, request, send_file, url_for
 
 from api import project_info
-from api.updates import UpdateError, check_update, download_update
+from api.updates import UpdateError, check_update, download_update, write_json
 from api.ai_setup import ANSWER_MODES, DEEPSEEK_SETUP, answer_mode, effective_answer_config, provider_choices
 from api.log_redaction import read_log_tail, redact_text
 from api.task_result import RESULT_LABELS
@@ -20,17 +22,30 @@ from api.timeutil import beijing_now, format_beijing
 from .auth import login_required
 from .config_service import (list_profiles, load_profile, parse_form, public_config,
                               save_profile, write_ini)
-from .db import active_profile_task, audit, execute, query_all, query_one, transaction, utcnow
+from .db import active_profile_task, audit, execute, get_db, query_all, query_one, transaction, utcnow
 from .scheduler import (ProfileBusyError, _start_scheduled_task, active_window,
                         move_pending_request, parse_windows, reserve_window, roll_pending_requests)
 from .task_outcome import finish_task
 from .homework import _group_alive, _terminate_process_group, _wait_for_exit
+from .update_state import control_dir, last_update, maintenance, managed
 
 
 dashboard_bp = Blueprint("dashboard", __name__)
 FINAL = {"success", "failed", "stopped"}
 ACTIVE = {"queued", "running", "stopping"}
 UPDATE_DOWNLOAD_LOCK = threading.Lock()
+UPDATE_METADATA_LOCK = threading.Lock()
+UPDATE_CACHE = (0, None)
+
+
+def _web_update():
+    global UPDATE_CACHE
+    with UPDATE_METADATA_LOCK:
+        stamp, asset = UPDATE_CACHE
+        if time.monotonic() - stamp > 300 or asset is None:
+            asset = check_update("web")
+            UPDATE_CACHE = (time.monotonic(), asset)
+        return asset
 
 
 def _sync_task(task):
@@ -90,10 +105,85 @@ def about():
 @login_required
 def updates():
     try:
-        asset = check_update("web")
+        asset = _web_update()
     except UpdateError as exc:
         return jsonify(error=str(exc)), 502
-    return jsonify(tag=asset.tag, build=asset.build, available=asset.available)
+    return jsonify(tag=asset.tag, build=asset.build, available=asset.available, managed=managed())
+
+
+@dashboard_bp.get("/about/updates/status")
+@login_required
+def update_status():
+    if not managed():
+        return jsonify(state="idle")
+    if maintenance():
+        from api.updates import read_json
+        return jsonify(state="installing", id=read_json(control_dir() / "pending.json").get("id"))
+    return jsonify(last_update() or {"state": "idle"})
+
+
+def _active_runs(db):
+    return any(db.execute(f"SELECT 1 FROM {table} WHERE status IN ('queued','running','stopping') LIMIT 1").fetchone()
+               for table in ("tasks", "homework_jobs"))
+
+
+@dashboard_bp.post("/about/updates/install")
+@login_required
+def install_release():
+    if g.user["role"] != "admin" or not managed():
+        abort(403)
+    if not UPDATE_DOWNLOAD_LOCK.acquire(blocking=False):
+        return jsonify(error="另一项更新正在处理。"), 409
+    handed_off = False
+    try:
+        if maintenance():
+            return jsonify(error="软件正在更新，请稍候。"), 409
+        asset = _web_update()
+        if not asset.available or (request.form.get("tag"), request.form.get("build")) != (asset.tag, str(asset.build)):
+            return jsonify(error="可用版本已变化，请重新检查。"), 409
+        if _active_runs(get_db()):
+            return jsonify(error="仍有任务在运行，请等待结束后再更新。"), 409
+        folder, receipt = control_dir(), secrets.token_hex(16)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        write_json(folder / "result.json", {"id": receipt, "state": "downloading"})
+        audit("software_update_requested", "release", asset.tag, {"build": asset.build}, g.user["id"])
+        thread = threading.Thread(target=_stage_web_update,
+                                  args=(current_app._get_current_object(), asset, folder, receipt), daemon=True)
+        thread.start()
+        handed_off = True
+        return jsonify(id=receipt), 202
+    except (UpdateError, OSError) as exc:
+        current_app.logger.warning("Web update could not be staged: %s", type(exc).__name__)
+        return jsonify(error="更新包下载、校验或暂存失败，现有版本未替换。"), 502
+    finally:
+        if not handed_off:
+            UPDATE_DOWNLOAD_LOCK.release()
+
+
+def _stage_web_update(app, asset, folder, receipt):
+    download = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=folder, mode="w+b", delete=False) as output:
+            download = Path(output.name)
+            download_update(asset, output)
+        with app.app_context(), transaction() as db:
+            if maintenance() or _active_runs(db):
+                raise UpdateError("出现新的运行任务，更新未安装，请稍后重试。")
+            download.replace(folder / "release.zip")
+            write_json(folder / "pending.json", {**asdict(asset), "id": receipt})
+    except Exception as exc:
+        app.logger.warning("Web update staging failed: %s", type(exc).__name__)
+        try:
+            write_json(folder / "result.json", {"id": receipt, "state": "failed",
+                       "error": str(exc) if isinstance(exc, UpdateError) else "更新暂存失败，现有版本未替换。"})
+        except OSError:
+            app.logger.error("Could not write Web update failure receipt")
+    finally:
+        try:
+            if download is not None:
+                download.unlink(missing_ok=True)
+        finally:
+            UPDATE_DOWNLOAD_LOCK.release()
 
 
 @dashboard_bp.post("/about/updates/download")
@@ -290,6 +380,9 @@ def start_task():
     environment_id = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
     reservation = None
     with transaction() as db:
+        if maintenance():
+            flash("软件正在更新，任务没有启动。", "error")
+            return redirect(url_for("dashboard.index"))
         if not db.execute(
             "SELECT 1 FROM config_profiles WHERE id=? AND user_id=? AND is_active=1",
             (profile["id"], g.user["id"]),

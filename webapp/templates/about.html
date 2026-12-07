@@ -19,6 +19,9 @@
         <button class="btn ghost" type="submit">{{ icon('refresh') }}检查更新</button>
       </form>
       {% if g.user.role == 'admin' %}
+      <button class="btn primary" id="about-install-update" type="button" hidden>{{ icon('down') }}安装并重启</button>
+      {% endif %}
+      {% if g.user.role == 'admin' %}
       <form method="post" action="{{ url_for('dashboard.download_release') }}" id="download-update" hidden>
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button class="btn primary" type="submit">{{ icon('down') }}下载校验包</button>

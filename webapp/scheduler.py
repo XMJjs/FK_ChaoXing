@@ -16,6 +16,7 @@ from api.log_redaction import normalize_log
 
 from .db import active_profile_task, execute, query_all, transaction, utcnow
 from .task_outcome import finish_task
+from .update_state import maintenance
 
 
 PENDING_RUNS = (
@@ -154,6 +155,8 @@ def _start_scheduled_task(user_id, profile_id, reservation_id, now=None):
     user_dir = Path(current_app.config["USER_DATA_DIR"]) / str(user_id)
     log_dir = user_dir / "logs"
     with transaction() as db:
+        if maintenance():
+            return None
         reservation = db.execute(
             "SELECT r.*,s.windows,u.max_active_tasks" + PENDING_RUNS
             + " AND r.id=? AND s.user_id=? AND s.profile_id=? AND r.queue_state='waiting' "
@@ -249,6 +252,8 @@ def _start_scheduled_task(user_id, profile_id, reservation_id, now=None):
 def run_due_schedules(app, now=None):
     from .homework import _group_alive, reap_stopping_jobs
 
+    if maintenance():
+        return []
     reap_stopping_jobs()
     local_now = _beijing_datetime(now)
     # Reconcile crashed runners even when nobody is viewing the task page.

@@ -31,7 +31,7 @@ if tmux has-session -t "$SESSION" 2>/dev/null; then
 fi
 
 tmux new-session -d -s "$SESSION" -c "$ROOT" \
-  "exec '$VENV/bin/python' '$ROOT/serve.py' 2>&1 | tee -a '$LOG_FILE'"
+  "exec '$VENV/bin/python' '$ROOT/scripts/supervise_web.py' 2>&1 | tee -a '$LOG_FILE'"
 
 PORT="$(sed -n 's/^CHAOXING_PORT=//p' "$ROOT/.env" | tail -n 1)"
 PORT="${PORT:-8000}"

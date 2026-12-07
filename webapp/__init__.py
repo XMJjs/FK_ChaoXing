@@ -39,11 +39,19 @@ def create_app(test_config=None):
         SESSION_COOKIE_SECURE=os.environ.get("CHAOXING_COOKIE_SECURE", "0") == "1",
         PERMANENT_SESSION_LIFETIME=28800,
         MAX_CONTENT_LENGTH=1024 * 1024,
+        MANAGED_UPDATES=os.environ.get("CHAOXING_MANAGED_UPDATES") == "1",
     )
     if test_config:
         app.config.update(test_config)
     Path(app.config["USER_DATA_DIR"]).mkdir(parents=True, exist_ok=True)
     app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
+    from .update_state import maintenance
+
+    @app.before_request
+    def pause_writes_for_update():
+        if maintenance() and request.endpoint not in {"healthz", "dashboard.update_status", "static"}:
+            return {"error": "软件正在更新，请稍候。"}, 503
 
     from .auth import auth_bp
     from .dashboard import dashboard_bp
@@ -65,8 +73,10 @@ def create_app(test_config=None):
     @app.get("/healthz")
     def healthz():
         try:
+            from api.project_info import BUILD_NUMBER, VERSION
+
             query_one("SELECT 1")
-            return {"status": "ok", "service": "chaoxing-webui"}
+            return {"status": "ok", "service": "chaoxing-webui", "tag": "v" + VERSION, "build": BUILD_NUMBER}
         except Exception:
             return {"status": "error", "service": "chaoxing-webui"}, 503
 

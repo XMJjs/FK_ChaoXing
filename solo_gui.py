@@ -22,6 +22,7 @@ from api.ai_setup import (
 )
 from api.timeutil import beijing_now
 import solo_config
+import solo_update
 from solo_ai import (
     TIKU_BOOLEANS,
     TIKU_DEFAULTS,
@@ -136,11 +137,14 @@ class SoloWindow:
         self.course_results = queue.Queue()
         self.ai_results = queue.Queue()
         self.update_results = queue.Queue()
+        self.update_busy = False
+        self.update_prompted = None
         self.homework_results = queue.Queue()
         self.worker_lock = threading.Lock()
         self.closed = threading.Event()
         self.process = None
         self.course_process = None
+        self.course_fetch_pending = False
         self.ai_process = None
         self.homework_process = None
         # 运行位：None / "course" / "homework"，启动前就占位，避免线程未赋值时的空档
@@ -163,6 +167,8 @@ class SoloWindow:
         self._load_config()
         self._load_history()
         self._poll_process()
+        if getattr(sys, "frozen", False):
+            self.root.after(800, self._startup_updates)
 
     def _configure_style(self):
         self.root.title("学习通单人助手")
@@ -441,6 +447,9 @@ class SoloWindow:
         update.pack(fill="x", pady=(10, 0))
         self.update_button = ttk.Button(update, text="检查更新", command=self._check_update)
         self.update_button.pack(side="left")
+        if solo_update.supported():
+            self.update_download_button = ttk.Button(update, text="仅下载", command=lambda: self._check_update(download_only=True))
+            self.update_download_button.pack(side="left", padx=(8, 0))
         self.update_label = ttk.Label(development, style="Panel.TLabel", wraplength=600, justify="left")
         self.update_label.pack(fill="x", pady=(4, 0))
         notices = self._panel(body, "使用须知与免责说明", tone="Peach")
@@ -450,28 +459,113 @@ class SoloWindow:
             label.pack(fill="x", pady=(4, 8))
             label.bind("<Configure>", lambda event: event.widget.configure(wraplength=max(260, event.width - 4)))
 
-    def _check_update(self):
+    def _startup_updates(self):
+        try:
+            notice = solo_update.startup_notice(sys.executable, "v" + project_info.VERSION,
+                                               project_info.BUILD_NUMBER)
+            if notice.get("recovery_required"):
+                messagebox.showwarning("需要手动恢复", "自动恢复未完成。请保留程序目录中的更新备份，关闭程序后手动安装。", parent=self.root)
+                return
+            if notice.get("error"):
+                messagebox.showwarning("更新未完成", "已保留或恢复旧版本。", parent=self.root)
+            elif notice:
+                self._show_release_notes(notice)
+        except OSError:
+            pass
+        self.root.after(3000, lambda: solo_update.cleanup(sys.executable))
+        self._check_update(automatic=True)
+        self.root.after(6 * 60 * 60 * 1000, self._periodic_update)
+
+    def _periodic_update(self):
+        self._check_update(automatic=True)
+        self.root.after(6 * 60 * 60 * 1000, self._periodic_update)
+
+    def _show_release_notes(self, notice):
+        dialog = tk.Toplevel(self.root)
+        dialog.title("更新日志")
+        dialog.transient(self.root)
+        dialog.geometry("640x480")
+        body = ttk.Frame(dialog, padding=18)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=f"{notice['tag']} · Build {notice['build']}").pack(anchor="w")
+        content = ttk.Frame(body)
+        content.pack(fill="both", expand=True, pady=(12, 10))
+        text = tk.Text(content, wrap="word", padx=10, pady=8, relief="flat")
+        scrollbar = ttk.Scrollbar(content, command=text.yview)
+        text.configure(yscrollcommand=scrollbar.set)
+        text.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        text.insert("1.0", notice.get("notes") or "此版本没有填写发布说明。")
+        text.configure(state="disabled")
+        ttk.Button(body, text="关闭", command=dialog.destroy).pack(anchor="e")
+
+    def _check_update(self, automatic=False, download_only=False):
+        if self.update_busy:
+            return
+        self.update_busy = True
         self.update_button.configure(state="disabled")
         self.update_label.configure(text="正在检查…")
 
         def check():
             try:
-                self.update_results.put(("checked", check_update("windows")))
+                state = "automatic" if automatic else "download" if download_only else "checked"
+                self.update_results.put((state, check_update("windows")))
             except UpdateError as exc:
-                self.update_results.put(("error", str(exc)))
+                self.update_results.put(("silent" if automatic else "error", str(exc)))
 
         threading.Thread(target=check, daemon=True).start()
 
     def _update_finished(self, state, value):
+        self.update_busy = False
         self.update_button.configure(state="normal")
-        if state != "checked":
-            self.update_label.configure(text=value)
+        if state == "staged":
+            try:
+                solo_update.launch_helper(value)
+            except OSError:
+                self._release_run("update")
+                self.update_label.configure(text="无法启动更新程序，旧版未替换。")
+                solo_update.discard(value)
+                return
+            self.close()
+            return
+        if state not in {"checked", "automatic", "download"}:
+            self._release_run("update")
+            self.update_label.configure(text="" if state == "silent" else value)
             return
         asset = value
         if not asset.available:
             self.update_label.configure(text="当前已是最新构建。")
             return
         self.update_label.configure(text=f"可更新至 {asset.tag} · Build {asset.build}")
+        if solo_update.supported() and state != "download":
+            key = (asset.tag, asset.build)
+            if state == "automatic" and self.update_prompted == key:
+                return
+            if self.run_active or self.course_fetch_pending or self.ai_check_pending:
+                if state != "automatic":
+                    messagebox.showinfo("无法更新", "请等待当前任务或检查结束，再安装更新。", parent=self.root)
+                else:
+                    self.root.after(60000, lambda: self._check_update(automatic=True))
+                return
+            self.update_prompted = key
+            if not messagebox.askyesno("发现新版本",
+                                        f"{asset.tag} · Build {asset.build}\n\n立即安装并重新启动？",
+                                        parent=self.root):
+                return
+            if not self._claim_run("update"):
+                return
+            self.update_busy = True
+            self.update_button.configure(state="disabled")
+            self.update_label.configure(text="正在下载并校验…")
+
+            def stage():
+                try:
+                    self.update_results.put(("staged", solo_update.stage(asset)))
+                except (OSError, UpdateError):
+                    self.update_results.put(("error", "更新下载或暂存失败，旧版未替换。"))
+
+            threading.Thread(target=stage, daemon=True).start()
+            return
         target = filedialog.asksaveasfilename(
             parent=self.root, title="下载更新包", defaultextension=".exe",
             initialfile=f"ChaoxingSolo-{asset.tag}-build{asset.build}.exe",
@@ -484,6 +578,7 @@ class SoloWindow:
             self.update_label.configure(text="不能覆盖当前运行中的程序，请选择其他位置。")
             return
         self.update_button.configure(state="disabled")
+        self.update_busy = True
         self.update_label.configure(text="正在下载并校验…")
 
         def download():
@@ -1101,7 +1196,7 @@ class SoloWindow:
         return config
 
     def fetch_courses(self):
-        if self.course_process is not None or self.ai_check_pending:
+        if self.run_owner == "update" or self.course_fetch_pending or self.ai_check_pending:
             return
         username = self.values["username"].get().strip()
         password = self.values["password"].get().strip()
@@ -1115,6 +1210,7 @@ class SoloWindow:
             messagebox.showerror("保存失败", str(exc))
             return
 
+        self.course_fetch_pending = True
         self.fetch_courses_button.configure(state="disabled")
         self.start_button.configure(state="disabled")
         self.check_ai_button.configure(state="disabled")
@@ -1166,6 +1262,7 @@ class SoloWindow:
                 pass
 
     def _show_courses_result(self, returncode, courses, detail):
+        self.course_fetch_pending = False
         self.fetch_courses_button.configure(state="normal")
         if self.process is None:
             self.start_button.configure(state="normal")
@@ -1188,7 +1285,7 @@ class SoloWindow:
         self._open_course_picker(courses)
 
     def check_ai_connection(self):
-        if self.ai_check_pending or self.course_process is not None or self.process is not None:
+        if self.run_owner == "update" or self.ai_check_pending or self.course_fetch_pending or self.process is not None:
             return
         try:
             if not CUSTOM_PROVIDERS.keys() & set(provider_names(effective_answer_config(self._tiku_values())["provider"])):
@@ -1469,7 +1566,7 @@ class SoloWindow:
 
     # ---------- 任务执行 ----------
 
-    RUN_OWNER_LABELS = {"course": "课程任务", "homework": "作业答题"}
+    RUN_OWNER_LABELS = {"course": "课程任务", "homework": "作业答题", "update": "软件更新"}
 
     def _claim_run(self, owner: str) -> bool:
         """启动前先占位：进程句柄要等线程里才赋值，靠它判断会留出启动空档。
@@ -1496,7 +1593,7 @@ class SoloWindow:
             self.run_active = False
 
     def start_task(self):
-        if self.ai_check_pending or self.course_process is not None:
+        if self.ai_check_pending or self.course_fetch_pending:
             return False
         if self.process and self.process.poll() is None:
             return False
@@ -1572,6 +1669,8 @@ class SoloWindow:
             self._set_status("正在停止", "stopped")
 
     def close(self):
+        if self.run_owner == "update" and self.update_busy:
+            return
         if self.after_id is not None:
             try:
                 self.root.after_cancel(self.after_id)
@@ -1646,6 +1745,8 @@ class SoloWindow:
         while True:
             try:
                 self._update_finished(*self.update_results.get_nowait())
+                if self.closed.is_set():
+                    return
             except queue.Empty:
                 break
         if self.task_log is not None:
