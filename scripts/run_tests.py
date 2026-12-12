@@ -39,11 +39,13 @@ BATCHES = {
         "tests.test_runtime_options",
         "tests.test_scheduling",
         "tests.test_timeutil",
+        "tests.test_ulearning",
         "tests.test_video_completion",
     ],
     "B": [
         "tests.test_webapp",
         "tests.test_webapp_homework",
+        "tests.test_webapp_ulearning",
     ],
     "C": [
         "tests.test_solo_ai",

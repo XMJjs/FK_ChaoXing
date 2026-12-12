@@ -26,7 +26,7 @@ ROOT_FILES = (
     "config_template.ini", "install.sh", "start.sh", "stop.sh", "status.sh",
     "logs.sh", "LICENSE", "VERSION", "BUILD_NUMBER", "README.md", "RELEASE_WEB.md", "CHANGELOG.md",
 )
-DIRECTORIES = ("api", "webapp", "resource", "deploy", "docs", "scripts", "tests")
+DIRECTORIES = ("api", "webapp", "ulearning", "resource", "deploy", "docs", "scripts", "tests")
 FORBIDDEN_PARTS = {"__pycache__", ".git", "venv", "var", "build", "dist", "verification"}
 FORBIDDEN_NAMES = {".env", "config.ini", "cookies.txt", "cache.json"}
 
@@ -116,6 +116,15 @@ def main():
     assert (extracted / "webapp/templates/homework.html").is_file()
     assert (extracted / "webapp/static/homework.js").is_file()
     assert (extracted / "docs/HOMEWORK.md").is_file()
+    # 优学院模块同样要能在发布包里跑起来：入口、接口、模板、许可证一个都不能少
+    assert (extracted / "ulearning/service.py").is_file(), "release must contain ulearning/service.py"
+    assert (extracted / "ulearning/core/logic/courseware_manager.py").is_file()
+    assert (extracted / "ulearning/LICENSE").is_file()
+    assert (extracted / "webapp/ulearning.py").is_file()
+    assert (extracted / "webapp/ulearning_runner.py").is_file()
+    assert (extracted / "webapp/templates/ulearning.html").is_file()
+    assert (extracted / "webapp/static/ulearning.js").is_file()
+    assert (extracted / "docs/ULEARNING.md").is_file()
     env = {key: value for key, value in os.environ.items() if not key.startswith("CHAOXING_") and key != "PYTHONPATH"}
     env.update({"PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8", "CHAOXING_DATA_DIR": str(evidence / "test-data")})
     validation_dependencies = ROOT / "verification/web-release/runtime-deps"
@@ -194,10 +203,15 @@ def main():
                 assert response.status == 200 and version in about_html and "使用须知与免责说明" in about_html
             with opener.open(base + "/static/homework.js", timeout=5) as response:
                 assert response.status == 200 and len(response.read()) > 0
+            with opener.open(base + "/ulearning", timeout=5) as response:
+                ulearning_html = response.read().decode()
+                assert response.status == 200 and "优学院课件" in ulearning_html
+            with opener.open(base + "/static/ulearning.js", timeout=5) as response:
+                assert response.status == 200 and len(response.read()) > 0
             report["http_smoke"] = {
                 "command": [sys.executable, "-X", "utf8", "serve.py"],
                 "healthz": health, "admin_login": "passed", "static_assets": "passed",
-                "homework_page": "passed",
+                "homework_page": "passed", "ulearning_page": "passed",
                 "scheduler": "loaded; no live scheduled tasks configured",
             }
         finally:

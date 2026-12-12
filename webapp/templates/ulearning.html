@@ -1,0 +1,124 @@
+{% extends 'base.html' %}
+{% from '_ui.html' import icon, state %}
+{% block title %}优学院 · 学习任务台{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <div class="title-line"><h1>优学院课件</h1><span class="test-label">实验性</span></div>
+    <p>与学习通账号完全独立；答案优先取平台参考答案，缺失时用「任务配置 → 答题服务」补答。</p>
+  </div>
+</header>
+
+<div id="ul-app"
+     data-csrf="{{ csrf_token }}"
+     data-active-job="{{ active_job_id or '' }}"
+     data-tree-job="{{ latest_tree_id or '' }}"
+     data-job-url="{{ url_for('ulearning.create_job') }}">
+
+  <aside class="hw-notice" aria-label="风险提示">
+    {{ icon('alert') }}
+    <div><strong>账号风险自负</strong>
+    <p>优学院账号密码只写入本次任务的临时目录，任务结束立即删除，不进配置库。任何自动化学习行为都可能被平台识别。
+      <a href="{{ url_for('dashboard.about') }}#disclaimer">查看使用须知</a></p></div>
+  </aside>
+
+  <section class="section">
+    <div class="section-head">
+      <div><h2>{{ icon('users') }}优学院账号</h2><p>站点不同整套接口地址不同，请与账号所属站点保持一致。</p></div>
+      <div class="hw-actions">
+        <a class="btn ghost" href="{{ url_for('dashboard.settings') }}#ulearning">{{ icon('settings') }}去配置账号</a>
+      </div>
+    </div>
+    {% if section.get('username') %}
+    <div class="hw-toolbar">
+      <label class="hw-field">配置档案
+        <select name="profile_id" aria-label="配置档案">
+          {% for item in profiles %}
+          <option value="{{ item.id }}" {% if profile and item.id == profile.id %}selected{% endif %}>{{ item.name }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <p class="muted">账号：<strong>{{ section.get('username') }}</strong>
+        · {{ sites.get(section.get('site'), section.get('site')) }}
+        {% if not section.get('password_configured') %}<span class="danger-text">密码未保存</span>{% endif %}
+      </p>
+    </div>
+    {% else %}
+    <div class="empty">{{ icon('users') }}<span>还没有填写优学院账号，先到「任务配置 → 优学院」保存后再回来。</span></div>
+    {% endif %}
+    <p class="muted">当前答题来源：<strong>{{ {'deepseek': 'DeepSeek', 'custom': '其他 AI'}.get(answer_mode, '题库' if answer_provider else '未配置（仅用平台答案）') }}</strong></p>
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <div><h2>{{ icon('search') }}读取课程与课件树</h2><p>「读取课件树」会展开到页面一级，可精确到节或单页。</p></div>
+      <div class="hw-actions">
+        <button class="btn ghost" type="button" data-ul-action="courses">{{ icon('refresh') }}读取课程</button>
+        <button class="btn ghost" type="button" data-ul-action="tree">{{ icon('records') }}读取课件树</button>
+      </div>
+    </div>
+    <p class="muted" id="ul-tree-status" role="status">尚未读取</p>
+    <div class="ul-tree-wrap">
+      <ul class="ul-tree" id="ul-tree" role="tree" aria-label="课件树">
+        <li class="muted">读取课件树后在这里选择课程、教材、章、节或页面。</li>
+      </ul>
+    </div>
+    <p class="muted" id="ul-selection">未选择任何节点：将处理账号下全部未完成课件。</p>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><div><h2>{{ icon('settings') }}运行选项</h2><p>时长单位秒，0 ≤ 最小值 ≤ 最大值 ≤ 3600；冷却 0–120 秒。</p></div></div>
+    <div class="form-grid">
+      <label>文档时长下限<input type="number" name="document_min" min="0" max="3600" value="{{ section.get('document_min', 180) }}"></label>
+      <label>文档时长上限<input type="number" name="document_max" min="0" max="3600" value="{{ section.get('document_max', 360) }}"></label>
+      <label>题目时长下限<input type="number" name="question_min" min="0" max="3600" value="{{ section.get('question_min', 180) }}"></label>
+      <label>题目时长上限<input type="number" name="question_max" min="0" max="3600" value="{{ section.get('question_max', 360) }}"></label>
+      <label>纯文本下限<input type="number" name="content_min" min="0" max="3600" value="{{ section.get('content_min', 180) }}"></label>
+      <label>纯文本上限<input type="number" name="content_max" min="0" max="3600" value="{{ section.get('content_max', 360) }}"></label>
+      <label>小节冷却（秒）<input type="number" name="sleep" min="0" max="120" step="0.5" value="{{ section.get('sleep', 1) }}"></label>
+      <label class="switch-row"><span><strong>反刷课检测</strong><small>每教材先以 0 时长上报一轮</small></span>
+        <input type="checkbox" name="anti_detection" {% if section.get('anti_detection') %}checked{% endif %}><i></i></label>
+      <label class="switch-row"><span><strong>全刷模式</strong><small>不清理已完成页面</small></span>
+        <input type="checkbox" name="full_run" {% if section.get('full_run') %}checked{% endif %}><i></i></label>
+    </div>
+    <div class="form-actions">
+      <button class="btn primary" type="button" data-ul-action="run">{{ icon('play') }}开始刷课</button>
+      <button class="btn ghost" type="button" data-ul-stop="{{ active_job_id or '' }}" {% if not active_job_id %}hidden{% endif %}>{{ icon('stop') }}停止</button>
+      <span class="muted" id="ul-job-status" role="status">空闲</span>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><div><h2>{{ icon('terminal') }}运行日志</h2><p>任务结束会自动清理临时账号配置。</p></div></div>
+    <pre class="hw-log" id="ul-log">（暂无日志）</pre>
+  </section>
+
+  <section class="section">
+    <div class="section-head"><div><h2>{{ icon('clock') }}最近优学院任务</h2><p>显示最近 10 次</p></div></div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>任务</th><th>类型</th><th>状态</th><th>创建时间</th><th>结束时间</th><th>操作</th></tr></thead>
+        <tbody>
+          {% for job in jobs %}
+          <tr>
+            <td>#{{ job.id }}</td>
+            <td>{{ {'courses': '读取课程', 'tree': '读取课件树', 'run': '刷课'}.get(job.action, job.action) }}</td>
+            <td>{{ state(job.status) }}</td>
+            <td class="mono">{{ job.created_at|beijing_time }}</td>
+            <td class="mono">{{ job.finished_at|beijing_time }}</td>
+            <td class="hw-row-actions">
+              {% if job.status in ['queued', 'running', 'stopping'] %}
+              <button class="text-button danger-text" type="button" data-ul-stop="{{ job.id }}">停止</button>
+              {% else %}—{% endif %}
+            </td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6"><div class="empty">暂无优学院任务</div></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+<script src="{{ url_for('static', filename='ulearning.js') }}" defer></script>
+{% endblock %}

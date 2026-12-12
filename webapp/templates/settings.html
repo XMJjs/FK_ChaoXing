@@ -7,7 +7,7 @@
 <div class="settings-layout">
 <nav class="settings-jumps" aria-label="配置分组">
   <strong>配置分组</strong>
-  {% for key, glyph, label in [('account','users','学习账户'),('execution','settings','执行参数'),('providers','book','答题服务'),('homework','homework','作业自动答题'),('notifications','info','完成通知'),('schedule','clock','运行时段')] %}
+  {% for key, glyph, label in [('account','users','学习账户'),('execution','settings','执行参数'),('providers','book','答题服务'),('homework','homework','作业自动答题'),('ulearning','ulearning','优学院'),('notifications','info','完成通知'),('schedule','clock','运行时段')] %}
   <a href="#{{ key }}">{{ icon(glyph) }}{{ label }}</a>
   {% endfor %}
 </nav>
@@ -92,6 +92,39 @@
 <label class="switch-row wide"><span><strong>未命中随机作答</strong><small>题库全部未命中时随机填，会降低正确率，谨慎开启</small></span><input type="checkbox" name="homework.random_fill" {% if config.homework.random_fill %}checked{% endif %}><i></i></label>
 </div></section>
 <div class="form-actions config-save"><button class="btn primary" type="submit">保存任务配置</button></div></form>
+<section class="section form-section" id="ulearning">
+  <header class="section-head"><div><h2>{{ section_icon('ulearning') }}优学院课件</h2><p>与学习通账号完全独立；不填账号时该功能保持关闭。</p></div>
+    <a href="{{ url_for('ulearning.index') }}">打开优学院页</a></header>
+  <form id="ulearning-form" method="post" class="form-grid">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="profile_id" value="{{ profile.id }}">
+    <input type="hidden" name="action" value="save">
+    <label>站点
+      <select name="ulearning.site">
+        {% for value, label in [('ulearning','优学院主站'),('dgut','东莞理工学院')] %}
+        <option value="{{ value }}" {% if config.ulearning.site == value %}selected{% endif %}>{{ label }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>优学院账号<input name="ulearning.username" value="{{ config.ulearning.username }}" autocomplete="off"></label>
+    <label>优学院密码<input type="password" name="ulearning.password" autocomplete="new-password"
+      placeholder="{{ '已配置，留空保持' if config.ulearning.password_configured else '与学习通密码不通用' }}"></label>
+    <label>文档时长下限（秒）<input type="number" name="ulearning.document_min" min="0" max="3600" value="{{ config.ulearning.document_min }}"></label>
+    <label>文档时长上限（秒）<input type="number" name="ulearning.document_max" min="0" max="3600" value="{{ config.ulearning.document_max }}"></label>
+    <label>题目时长下限（秒）<input type="number" name="ulearning.question_min" min="0" max="3600" value="{{ config.ulearning.question_min }}"></label>
+    <label>题目时长上限（秒）<input type="number" name="ulearning.question_max" min="0" max="3600" value="{{ config.ulearning.question_max }}"></label>
+    <label>纯文本下限（秒）<input type="number" name="ulearning.content_min" min="0" max="3600" value="{{ config.ulearning.content_min }}"></label>
+    <label>纯文本上限（秒）<input type="number" name="ulearning.content_max" min="0" max="3600" value="{{ config.ulearning.content_max }}"></label>
+    <label>小节冷却（秒）<input type="number" name="ulearning.sleep" min="0" max="120" step="0.5" value="{{ config.ulearning.sleep }}"></label>
+    <label class="switch-row wide"><span><strong>默认开启反刷课检测</strong><small>每个教材先以 0 时长上报一轮</small></span>
+      <input type="checkbox" name="ulearning.anti_detection" {% if config.ulearning.anti_detection %}checked{% endif %}><i></i></label>
+    <label class="switch-row wide"><span><strong>默认全刷模式</strong><small>不清理已完成页面</small></span>
+      <input type="checkbox" name="ulearning.full_run" {% if config.ulearning.full_run %}checked{% endif %}><i></i></label>
+    <p class="wide muted">密码与学习通密码不通用，以明文存在加密配置里；任务运行期间才会写入临时目录，结束即删除。
+      答案优先取平台参考答案，缺失时用上面的「答题服务」补答。</p>
+    <div class="form-actions"><button class="btn primary" type="submit">保存优学院配置</button></div>
+  </form>
+</section>
 <section class="section form-section" id="schedule">
   <header class="section-head"><div><h2>{{ section_icon('clock') }}运行时段</h2><p>每日 · 北京时间（UTC+8）</p></div><a href="{{ url_for('task_queue.index') }}">查看任务队列</a></header>
   <form method="post" class="form-grid one">

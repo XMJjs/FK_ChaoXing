@@ -125,7 +125,8 @@ def main():
         if "--solo-worker" in sys.argv:
             from api.task_result import RESULT_ENV
             os.environ[RESULT_ENV] = str(Path(log_path).with_suffix(".result.json"))
-    if any(flag in sys.argv for flag in ("--solo-worker", "--solo-courses", "--solo-ai-check", "--solo-homework")):
+    if any(flag in sys.argv for flag in (
+            "--solo-worker", "--solo-courses", "--solo-ai-check", "--solo-homework", "--solo-ulearning")):
         os.environ["CHAOXING_NONINTERACTIVE"] = "1"
         if sys.stdout is None:
             sys.stdout = open(os.devnull, "w", encoding="utf-8")
@@ -157,6 +158,14 @@ def main():
             output_path = Path(sys.argv[sys.argv.index(output_flag) + 1])
         action = check_ai if ai_mode else list_courses
         raise SystemExit(action(config_path, output_path))
+
+    if "--solo-ulearning" in sys.argv:
+        index = sys.argv.index("--solo-ulearning")
+        del sys.argv[index]
+        from ulearning.service import main as ulearning_main
+
+        # -c 交给 ulearning.service 读取 [tiku] 段, 用于缺失答案时的 AI 兜底
+        raise SystemExit(ulearning_main(sys.argv[1:]))
 
     if "--solo-worker" in sys.argv:
         sys.argv.remove("--solo-worker")

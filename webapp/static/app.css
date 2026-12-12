@@ -488,6 +488,25 @@ dialog::backdrop { background: #16241dc2; }
 .hw-disabled h2 { color: #8a491c; }
 
 .hw-row-actions { white-space: nowrap; }
+
+/* 优学院页：五层课件树 */
+.ul-tree-wrap { margin-top: 10px; max-height: 420px; overflow: auto; padding: 8px 4px;
+                border: 1px solid var(--soft-line); border-radius: var(--radius); background: var(--panel, #fff); }
+.ul-tree, .ul-tree ul { list-style: none; margin: 0; padding-left: 18px; }
+.ul-tree > li { padding: 2px 0; }
+.ul-tree > li > ul { padding-left: 22px; border-left: 1px dashed var(--soft-line); margin-left: 6px; }
+.ul-node { display: flex; align-items: center; gap: 8px; padding: 3px 6px; border-radius: 6px;
+           cursor: pointer; font-size: 13px; line-height: 1.5; }
+.ul-node:hover { background: var(--soft-tint, rgba(0,0,0,.04)); }
+.ul-node input { width: 15px; height: 15px; accent-color: #2f7d6b; flex: none; }
+.ul-node-kind { flex: none; min-width: 42px; padding: 1px 7px; border-radius: 999px; font-size: 11px;
+                text-align: center; background: var(--section-tint, #eef4f1); color: var(--section-ink, #3a5a52); }
+.ul-node-name { overflow-wrap: anywhere; }
+.ul-node-extra { margin-left: auto; color: var(--muted); font-size: 12px; white-space: nowrap; }
+@media (max-width: 720px) {
+  .ul-tree-wrap { max-height: 320px; }
+  .ul-node-extra { display: none; }
+}
 /* 窄屏下状态徽章不要逐字竖排 */
 .status { white-space: nowrap; }
 @media (max-width: 720px) { .hw-result .mono { font-size: 12px; } }

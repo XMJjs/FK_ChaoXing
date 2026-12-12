@@ -10,8 +10,8 @@
 {% if g.user %}
 <a class="skip-link" href="#main-content">跳到主要内容</a>
 {% set endpoints = request.endpoint or '' %}
-{% set current = 'admin' if request.blueprint == 'admin' else 'queue' if request.blueprint == 'task_queue' else 'homework' if request.blueprint == 'homework' else 'settings' if endpoints == 'dashboard.settings' else 'about' if endpoints == 'dashboard.about' else 'security' if endpoints == 'auth.change_password' else 'overview' %}
-{% set pages = [('overview', '任务总览', 'dashboard.index'), ('queue', '任务队列', 'task_queue.index'), ('homework', '作业答题', 'homework.index'), ('settings', '任务配置', 'dashboard.settings')] %}
+{% set current = 'admin' if request.blueprint == 'admin' else 'queue' if request.blueprint == 'task_queue' else 'homework' if request.blueprint == 'homework' else 'ulearning' if request.blueprint == 'ulearning' else 'settings' if endpoints == 'dashboard.settings' else 'about' if endpoints == 'dashboard.about' else 'security' if endpoints == 'auth.change_password' else 'overview' %}
+{% set pages = [('overview', '任务总览', 'dashboard.index'), ('queue', '任务队列', 'task_queue.index'), ('homework', '作业答题', 'homework.index'), ('ulearning', '优学院', 'ulearning.index'), ('settings', '任务配置', 'dashboard.settings')] %}
 {% if g.user.role == 'admin' %}{% set pages = pages + [('admin', '管理后台', 'admin.index')] %}{% endif %}
 <div class="app-shell">
   <aside class="sidebar">

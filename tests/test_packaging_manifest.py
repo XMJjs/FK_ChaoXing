@@ -54,6 +54,21 @@ class WebReleaseManifestTests(unittest.TestCase):
         forbidden = {".env", "config.ini", "cookies.txt", "cache.json"}
         self.assertFalse(forbidden & set(packaging.ROOT_FILES))
 
+    def test_ulearning_module_is_packaged(self):
+        """优学院模块是独立包，靠目錄白名单打包；漏了它网页版会直接报 ImportError。"""
+        self.assertIn("ulearning", packaging.DIRECTORIES)
+        self.assertTrue((ROOT / "ulearning" / "service.py").is_file())
+        self.assertTrue((ROOT / "ulearning" / "LICENSE").is_file())
+        for relative in (
+            "webapp/ulearning.py",
+            "webapp/ulearning_runner.py",
+            "webapp/templates/ulearning.html",
+            "webapp/static/ulearning.js",
+            "docs/ULEARNING.md",
+        ):
+            with self.subTest(relative=relative):
+                self.assertTrue((ROOT / relative).is_file(), relative)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

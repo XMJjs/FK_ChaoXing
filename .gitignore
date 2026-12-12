@@ -30,6 +30,13 @@ logs/
 .homework-*.json
 .solo-ai-*.json
 .solo-courses-*.json
+.ulearning-*.json
+.ulearning-*.json.in
+
+# 优学院模块运行时数据（含明文账号密码）
+ucourse_data/
+ucourse_config.yaml
+ucourse_config.json
 
 # Build and release artifacts
 build/

@@ -58,11 +58,13 @@ def create_app(test_config=None):
     from .admin import admin_bp
     from .task_queue import queue_bp
     from .homework import ensure_schema, homework_bp
+    from .ulearning import ensure_schema as ensure_ulearning_schema, ulearning_bp
     app.register_blueprint(auth_bp)
     app.register_blueprint(dashboard_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(queue_bp)
     app.register_blueprint(homework_bp)
+    app.register_blueprint(ulearning_bp)
     app.teardown_appcontext(close_db)
 
     @app.context_processor
@@ -101,6 +103,7 @@ def create_app(test_config=None):
     with app.app_context():
         init_db()
         ensure_schema()
+        ensure_ulearning_schema()
         _bootstrap_admin(app)
     from .scheduler import start_scheduler
     app.extensions["chaoxing_scheduler_thread"] = start_scheduler(app)

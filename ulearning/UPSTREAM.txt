@@ -1,0 +1,30 @@
+优学院（uLearning）课件模块
+================================
+
+本目录 ulearning/core 下的源码派生自开源项目 UCourseAuto：
+
+    仓库: https://github.com/ChinoKou/UCourseAuto
+    基线提交: b12027e51e79f3e3dad668099e1ab4a062bae077
+    许可证: AGPL-3.0-only（原文见同目录 LICENSE）
+
+派生方式
+--------
+1. 取上游 cli/src/ 全部文件，按包结构放入 ulearning/core/。
+2. 将所有 `from src.` / `import src.` 改写为 `from ulearning.core.`，其余逻辑保持不变。
+3. 为配合无终端环境做了三处最小改动：
+   - CoursewareManager.start_courseware 支持 confirm=False 跳过交互确认；
+   - CoursewareManager.prune_courseware 由私有方法公开，供集成层调用；
+   - Config 增加 config_path 字段，save()/load() 使用调用方指定的路径，
+     避免冻结程序把配置写到安装目录之外。
+4. 新增 ulearning/service.py 与 ulearning/__main__.py 作为非交互入口，
+   不属于上游代码。
+
+许可证义务
+----------
+本目录整体按 AGPL-3.0-only 分发。分发本程序（含 Windows 可执行文件）时
+必须一并提供本文件与 LICENSE，并保留上游版权声明。若对外提供服务，
+需按 AGPL 第 13 条向使用者提供对应源码。
+
+免责声明
+--------
+该模块仅用于个人学习辅助。使用产生的账号风险、平台处罚与后果由使用者自负。

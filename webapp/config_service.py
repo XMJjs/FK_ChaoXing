@@ -27,22 +27,36 @@ DEFAULT_CONFIG = {
     "notification": {"provider": "", "url": "", "tg_chat_id": ""},
     "homework": {"enabled": True, "submit": False, "cover_rate": 0.9, "max_works": 20,
                  "only_undone": True, "random_fill": False, "delay": 1.0},
+    # 优学院：与学习通账号完全独立，站点不同则整套 URL 不同
+    "ulearning": {"site": "ulearning", "username": "", "password": "",
+                  "anti_detection": False, "full_run": False,
+                  "document_min": 180, "document_max": 360,
+                  "question_min": 180, "question_max": 360,
+                  "content_min": 180, "content_max": 360, "sleep": 1.0},
 }
 SECRET_FIELDS = {("common", "password"), ("common", "cookies"), ("tiku", "tokens"), ("tiku", "key"),
                  ("tiku", "go_authorization"), ("tiku", "siliconflow_key"), ("tiku", "deepseek_key"),
-                 ("notification", "url"), ("notification", "tg_chat_id")}
+                 ("notification", "url"), ("notification", "tg_chat_id"), ("ulearning", "password")}
 BOOL_FIELDS = {("common", "use_cookies"), ("common", "add_learning_count"), ("common", "force_video_time"),
                ("tiku", "check_llm_connection"), ("tiku", "submit"), ("tiku", "ai_vision"),
                ("tiku", "likeapi_search"), ("tiku", "likeapi_vision"), ("tiku", "likeapi_retry"),
                ("homework", "enabled"), ("homework", "submit"),
-               ("homework", "only_undone"), ("homework", "random_fill")}
+               ("homework", "only_undone"), ("homework", "random_fill"),
+               ("ulearning", "anti_detection"), ("ulearning", "full_run")}
 INT_FIELDS = {("common", "jobs"), ("common", "target_count"), ("tiku", "min_interval_seconds"),
               ("tiku", "likeapi_retry_times"), ("tiku", "go_retry_times"),
-              ("homework", "max_works")}
+              ("homework", "max_works"),
+              ("ulearning", "document_min"), ("ulearning", "document_max"),
+              ("ulearning", "question_min"), ("ulearning", "question_max"),
+              ("ulearning", "content_min"), ("ulearning", "content_max")}
 VISIBLE_BOOL_FIELDS = {("common", "use_cookies"), ("common", "add_learning_count"), ("common", "force_video_time"),
                        ("tiku", "check_llm_connection"), ("tiku", "submit"), ("tiku", "ai_vision"),
                        ("homework", "enabled"), ("homework", "submit"),
-                       ("homework", "only_undone"), ("homework", "random_fill")}
+                       ("homework", "only_undone"), ("homework", "random_fill"),
+                       # 优学院的复选框也要能取消：unchecked 时表单里没有该字段
+                       ("ulearning", "anti_detection"), ("ulearning", "full_run")}
+ULEARNING_SITES = {"ulearning", "dgut"}
+"""优学院站点白名单，与 ulearning.service.SITE_CHOICES 保持一致。"""
 
 
 def _normalize_config(config):
@@ -206,6 +220,38 @@ def validate_config(config, *, account_only=False):
         raise ValueError("作业覆盖率阈值必须在 0 到 1 之间")
     if "max_works" in homework and not 1 <= int(homework["max_works"]) <= 100:
         raise ValueError("单次作业数量上限必须在 1 到 100 之间")
+    validate_ulearning(config.get("ulearning") or {})
+
+
+def validate_ulearning(section, *, require_credentials=False):
+    """校验优学院段；只填了站点没填账号时视为未使用，不阻断其它功能。"""
+    if not isinstance(section, dict):
+        return
+    username = str(section.get("username", "") or "").strip()
+    password = str(section.get("password", "") or "")
+    site = section.get("site") or "ulearning"
+    if site not in ULEARNING_SITES:
+        raise ValueError("优学院站点无效，请选择优学院主站或东莞理工学院")
+    if require_credentials and not (username and password):
+        raise ValueError("请先填写优学院账号和密码")
+    if not username and not password:
+        return
+    if not username or not password:
+        raise ValueError("优学院账号和密码需要同时填写")
+    for kind, label in (("document", "文档"), ("question", "题目"), ("content", "纯文本")):
+        try:
+            low = int(float(section.get(f"{kind}_min", 0)))
+            high = int(float(section.get(f"{kind}_max", 0)))
+        except (TypeError, ValueError):
+            raise ValueError(f"优学院{label}时长必须填写整数秒") from None
+        if low < 0 or high < low or high > 3600:
+            raise ValueError(f"优学院{label}时长需满足 0 ≤ 最小值 ≤ 最大值 ≤ 3600")
+    try:
+        sleep = float(section.get("sleep", 1.0))
+    except (TypeError, ValueError):
+        raise ValueError("优学院小节冷却必须填写数字秒") from None
+    if not 0 <= sleep <= 120:
+        raise ValueError("优学院小节冷却需在 0 到 120 秒之间")
 
 
 def save_config(user_id, config):

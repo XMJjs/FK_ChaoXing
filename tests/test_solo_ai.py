@@ -120,7 +120,7 @@ class DesktopAISettingsTests(unittest.TestCase):
         for key in ("password", "cookies", "key", "siliconflow_key", "deepseek_key"):
             self.assertTrue(self.app.widgets[key].cget("show"), key)
         self.assertEqual([self.app.tabs.tab(tab, "text") for tab in self.app.tabs.tabs()],
-                         ["运行控制", "作业答题（测试）", "单人配置", "AI 答题", "关于"])
+                         ["运行控制", "作业答题（测试）", "单人配置", "AI 答题", "优学院", "关于"])
         self.assertFalse(self.app.values["submit"].get())
         self.assertFalse(self.app.values["add_learning_count"].get())
         self.assertEqual(self.app.values["target_count"].get(), "100")

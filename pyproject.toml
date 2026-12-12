@@ -1,6 +1,6 @@
 [project]
 name = "chaoxing"
-version = "1.2.1"
+version = "1.2.2"
 description = "学习通课程与任务管理工作台（Web 和 Windows）"
 readme = "README.md"
 license = { file = "LICENSE" }

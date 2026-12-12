@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 import webbrowser
 from pathlib import Path
@@ -23,6 +24,7 @@ from api.ai_setup import (
 from api.timeutil import beijing_now
 import solo_config
 import solo_update
+from ulearning.service import SITE_CHOICES, saved_account
 from solo_ai import (
     TIKU_BOOLEANS,
     TIKU_DEFAULTS,
@@ -147,6 +149,14 @@ class SoloWindow:
         self.course_fetch_pending = False
         self.ai_process = None
         self.homework_process = None
+        self.ulearning_process = None
+        self.ulearning_results = queue.Queue()
+        self.ulearning_pending = False
+        self.ulearning_courses = []
+        self._ulearning_checked = set()
+        self._ulearning_names = {}
+        self._ulearning_kinds = {}
+        self.ulearning_tree_cache = []
         # 运行位：None / "course" / "homework"，启动前就占位，避免线程未赋值时的空档
         self.run_owner = None
         self.run_active = False
@@ -252,21 +262,31 @@ class SoloWindow:
         homework_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
         config_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
         ai_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
+        ulearning_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
         about_tab = ttk.Frame(self.tabs, padding=(0, 12, 0, 0))
         self.tabs.add(run_tab, text="运行控制")
         self.tabs.add(homework_tab, text="作业答题（测试）")
         self.tabs.add(config_tab, text="单人配置")
         self.tabs.add(ai_tab, text="AI 答题")
+        self.tabs.add(ulearning_tab, text="优学院")
         self.tabs.add(about_tab, text="关于")
 
         self._build_run_tab(run_tab)
         self._build_homework_tab(homework_tab)
         self._build_config_tab(config_tab)
         self._build_ai_tab(ai_tab)
+        self._build_ulearning_tab(ulearning_tab)
         self._build_about_tab(about_tab)
         self.about_tab = about_tab
         self.tabs.enable_traversal()
         self.root.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
+        # 页签全部建好后再读一次答题来源, 此时 AI 页的变量才存在
+        self._refresh_ulearning_hint()
+
+    def _refresh_ulearning_hint(self):
+        hint = getattr(self, "_ulearning_ai_var", None)
+        if hint is not None:
+            hint.set(f"当前答题来源：{self._answer_source_label()}")
 
     def _panel(self, parent, title, subtitle=None, tone="Mint"):
         frame = ttk.Frame(parent, style="Panel.TFrame", padding=(14, 11))
@@ -980,6 +1000,530 @@ class SoloWindow:
         for key in ("service_mode", "bank_provider", "custom_provider"):
             self.values[key].trace_add("write", self._update_provider)
 
+    def _build_ulearning_tab(self, parent):
+        body = self._scroll_body(parent)
+        saved = saved_account(self.app_dir)
+        account = self._panel(body, "优学院账号", "密码以明文保存在 ucourse_data 目录；仅本机使用。", tone="Peach")
+        account.pack(fill="x", pady=(0, 14))
+        site_row = ttk.Frame(account, style="Panel.TFrame")
+        site_row.pack(fill="x", pady=5)
+        ttk.Label(site_row, text="站点", style="Panel.TLabel", width=14, anchor="w").pack(side="left")
+        self.ulearning_site = tk.StringVar(value="ulearning")
+        site_box = ttk.Combobox(
+            site_row, textvariable=self.ulearning_site, state="readonly",
+            values=list(SITE_CHOICES), width=22,
+        )
+        site_box.pack(side="left")
+        self.ulearning_site_label = ttk.Label(site_row, text=SITE_CHOICES["ulearning"], style="Help.TLabel")
+        self.ulearning_site_label.pack(side="left", padx=(10, 0))
+        self.ulearning_site.trace_add(
+            "write", lambda *_: self.ulearning_site_label.configure(
+                text=SITE_CHOICES.get(self.ulearning_site.get(), ""))
+        )
+        for label, attr, show in (("账号", "ulearning_user", None), ("密码", "ulearning_password", "•")):
+            row = ttk.Frame(account, style="Panel.TFrame")
+            row.pack(fill="x", pady=5)
+            ttk.Label(row, text=label, style="Panel.TLabel", width=14, anchor="w").pack(side="left")
+            value = tk.StringVar()
+            ttk.Entry(row, textvariable=value, show=show).pack(side="left", fill="x", expand=True)
+            setattr(self, attr, value)
+        # 预填上次保存的优学院账号，避免每次重输
+        for key, attr in (("site", self.ulearning_site), ("username", self.ulearning_user),
+                          ("password", self.ulearning_password)):
+            if saved.get(key):
+                attr.set(saved[key])
+
+        tree = self._panel(body, "课件树（课程 / 教材 / 章 / 节 / 页面）",
+                           "读取后逐级勾选；不勾选任何行表示全部。选中行按 Delete 可从本次任务中移除。", tone="Mint")
+        tree.pack(fill="both", expand=True, pady=(0, 14))
+        toolbar = ttk.Frame(tree, style="Panel.TFrame")
+        toolbar.pack(fill="x", pady=(0, 8))
+        self.ulearning_fetch_button = ttk.Button(toolbar, text="读取课程", command=self.ulearning_fetch_courses)
+        self.ulearning_fetch_button.pack(side="left")
+        self.ulearning_tree_button = ttk.Button(
+            toolbar, text="读取课件树", command=self.ulearning_fetch_tree)
+        self.ulearning_tree_button.pack(side="left", padx=(8, 0))
+        ttk.Button(toolbar, text="全选", command=lambda: self._ulearning_select("all")).pack(side="left", padx=(8, 0))
+        ttk.Button(toolbar, text="全不选", command=lambda: self._ulearning_select("none")).pack(side="left", padx=(8, 0))
+        ttk.Button(toolbar, text="移除选中", command=self.ulearning_remove_selected).pack(side="left", padx=(8, 0))
+        self.ulearning_course_tree = ttk.Treeview(
+            tree, columns=("kind", "progress"), show="tree headings", height=13,
+        )
+        self.ulearning_course_tree.heading("#0", text="课程 / 教材 / 章 / 节 / 页面", anchor="w")
+        self.ulearning_course_tree.heading("kind", text="类型", anchor="w")
+        self.ulearning_course_tree.heading("progress", text="待完成", anchor="w")
+        self.ulearning_course_tree.column("#0", width=430, anchor="w")
+        self.ulearning_course_tree.column("kind", width=80, anchor="w")
+        self.ulearning_course_tree.column("progress", width=90, anchor="w")
+        self.ulearning_course_tree.tag_configure("course", background=MINT)
+        tree_scroll = ttk.Scrollbar(tree, orient="vertical", command=self.ulearning_course_tree.yview)
+        self.ulearning_course_tree.configure(yscrollcommand=tree_scroll.set)
+        self.ulearning_course_tree.pack(side="left", fill="both", expand=True)
+        tree_scroll.pack(side="right", fill="y")
+        self.ulearning_course_tree.bind("<Button-1>", self._ulearning_toggle)
+        self.ulearning_course_tree.bind("<Delete>", lambda _event: self.ulearning_remove_selected())
+        ttk.Label(tree, text="点击行切换勾选，会自动带上它的全部下级；再点一次取消。", style="Help.TLabel").pack(
+            anchor="w", pady=(6, 0))
+
+        options = self._panel(body, "运行选项", "只处理未完成页面；全程复用上游心跳与上报协议。", tone="Plum")
+        options.pack(fill="x", pady=(0, 14))
+        self.ulearning_anti = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            options, text="启用反刷课检测（每个教材先以 0 时长上报，再上报真实学习时长）",
+            variable=self.ulearning_anti,
+        ).pack(anchor="w")
+        ttk.Label(
+            options,
+            text="开启后会先触发一次平台检测刷新，可能耗时两分钟；是否计入学习时长以平台回执为准。",
+            style="Help.TLabel", wraplength=720,
+        ).pack(anchor="w", pady=(4, 0))
+        self.ulearning_full = tk.BooleanVar(value=False)
+        ttk.Checkbutton(options, text="全刷模式（不清理已完成页面）", variable=self.ulearning_full).pack(
+            anchor="w", pady=(8, 0))
+        ttk.Label(
+            options,
+            text="题目答案优先取平台参考答案；平台没有答案时，用「AI 答题」页已配置的题库或 AI 补答。"
+                 "单选、多选需要题干里带 A/B/C/D 选项文本，否则会跳过该题。",
+            style="Help.TLabel", wraplength=720, justify="left",
+        ).pack(anchor="w", pady=(8, 0))
+        ttk.Label(
+            options, textvariable=self._ulearning_ai_hint(), style="Help.TLabel", wraplength=720,
+        ).pack(anchor="w", pady=(2, 0))
+
+        timing = self._panel(body, "学习时长与冷却", "文档、题目、纯文本分别设定上报时长区间（秒）；冷却作用于每节之间。", tone="Peach")
+        timing.pack(fill="x", pady=(0, 14))
+        self.ulearning_study = {}
+        defaults = {"document": ("文档", 180, 360), "question": ("题目", 180, 360), "content": ("纯文本", 180, 360)}
+        for kind, (label, low, high) in defaults.items():
+            row = ttk.Frame(timing, style="Panel.TFrame")
+            row.pack(fill="x", pady=4)
+            ttk.Label(row, text=f"{label}时长", style="Panel.TLabel", width=14, anchor="w").pack(side="left")
+            low_var = tk.StringVar(value=str(low))
+            high_var = tk.StringVar(value=str(high))
+            ttk.Entry(row, textvariable=low_var, width=8).pack(side="left")
+            ttk.Label(row, text=" – ", style="Panel.TLabel").pack(side="left")
+            ttk.Entry(row, textvariable=high_var, width=8).pack(side="left")
+            ttk.Label(row, text="秒", style="Help.TLabel").pack(side="left", padx=(6, 0))
+            self.ulearning_study[kind] = (low_var, high_var)
+        sleep_row = ttk.Frame(timing, style="Panel.TFrame")
+        sleep_row.pack(fill="x", pady=4)
+        ttk.Label(sleep_row, text="小节冷却", style="Panel.TLabel", width=14, anchor="w").pack(side="left")
+        self.ulearning_sleep = tk.StringVar(value="1")
+        ttk.Entry(sleep_row, textvariable=self.ulearning_sleep, width=8).pack(side="left")
+        ttk.Label(sleep_row, text="秒（0–120，每节上报后等待）", style="Help.TLabel").pack(side="left", padx=(6, 0))
+
+        console = self._panel(body, "优学院运行日志", tone="Sky")
+        console.pack(fill="both", expand=True)
+        self.ulearning_text = tk.Text(
+            console, wrap="word", state="disabled", bg=CONSOLE, fg="#e6f2ed", relief="flat",
+            padx=12, pady=10, highlightthickness=1, highlightbackground=CONSOLE,
+            font=("Cascadia Mono", 10), height=12,
+        )
+        console_scroll = ttk.Scrollbar(console, orient="vertical", command=self.ulearning_text.yview)
+        self.ulearning_text.configure(yscrollcommand=console_scroll.set)
+        self.ulearning_text.pack(side="left", fill="both", expand=True)
+        console_scroll.pack(side="right", fill="y")
+
+        actions = ttk.Frame(parent, padding=(0, 12, 0, 0))
+        actions.pack(fill="x", side="bottom")
+        self.ulearning_status = tk.StringVar(value="未开始")
+        self.ulearning_status_label = ttk.Label(actions, textvariable=self.ulearning_status, style="idle.Status.TLabel")
+        self.ulearning_status_label.pack(side="left")
+        self.ulearning_start_button = ttk.Button(
+            actions, text="开始刷课", style="Primary.TButton", command=self.ulearning_start)
+        self.ulearning_start_button.pack(side="right", padx=(8, 0))
+        self.ulearning_stop_button = ttk.Button(
+            actions, text="停止", style="Stop.TButton", command=self.ulearning_stop, state="disabled")
+        self.ulearning_stop_button.pack(side="right")
+
+    def _ulearning_ai_hint(self):
+        """优学院页显示的当前答题来源；读取的是「AI 答题」页已保存的配置。"""
+        if not hasattr(self, "_ulearning_ai_var"):
+            self._ulearning_ai_var = tk.StringVar(value="")
+        self._ulearning_ai_var.set(f"当前答题来源：{self._answer_source_label()}")
+        return self._ulearning_ai_var
+
+    def _answer_source_label(self):
+        try:
+            mode = self._selected_mode()
+            config = effective_answer_config(self._tiku_values())
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return "未配置（仅用平台答案）"
+        if mode == "deepseek":
+            return "DeepSeek" if config.get("key") else "DeepSeek（未填 Key，仅用平台答案）"
+        if mode == "custom":
+            provider = CUSTOM_PROVIDERS.get(self._selected_provider(mode), "")
+            return f"其他 AI（{provider}）" if config.get("key") else "其他 AI（未填 Key，仅用平台答案）"
+        names = [name for name in provider_names(config.get("provider", "")) if name]
+        return f"题库（{', '.join(names)}）" if names else "未配置（仅用平台答案）"
+
+    def _ulearning_log(self, line):
+        self.ulearning_text.configure(state="normal")
+        self.ulearning_text.insert("end", normalize_log(str(line)).rstrip() + "\n")
+        keep = int(self.ulearning_text.index("end-1c").split(".")[0])
+        if keep > 2000:
+            self.ulearning_text.delete("1.0", f"{keep - 1500}.0")
+        self.ulearning_text.see("end")
+        self.ulearning_text.configure(state="disabled")
+
+    def _ulearning_selection(self):
+        """返回 (课程, 教材, 节, 页面) 四层勾选；空集合表示该层不过滤。"""
+        buckets = {"c": set(), "t": set(), "h": set(), "s": set(), "p": set()}
+        for item in self._ulearning_checked:
+            kind = self._ulearning_kinds.get(item, "")
+            prefix = {"course": "c", "textbook": "t", "chapter": "h", "section": "s", "page": "p"}.get(kind)
+            if not prefix:
+                continue
+            raw = str(item)[1:] if str(item)[:1].isalpha() else str(item)
+            if raw.isdigit():
+                buckets[prefix].add(int(raw))
+        # 章本身不参与过滤: 勾章时其下的节与页已被一并勾选
+        return buckets["c"], buckets["t"], buckets["s"], buckets["p"]
+
+    def ulearning_remove_selected(self):
+        """把选中的行（含整棵子树）从树里移除, 本次任务不再包含。"""
+        tree = self.ulearning_course_tree
+        rows = tree.selection()
+        if not rows:
+            messagebox.showinfo("移除节点", "请先在课件树里选中要移除的行。")
+            return
+        removed = 0
+        for row in rows:
+            if not tree.exists(row):
+                continue
+
+            def drop(parent):
+                nonlocal removed
+                for child in tree.get_children(parent):
+                    drop(child)
+                self._ulearning_checked.discard(parent)
+                self._ulearning_names.pop(parent, None)
+                self._ulearning_kinds.pop(parent, None)
+                removed += 1
+
+            drop(row)
+            tree.delete(row)
+        self._ulearning_log(f"[优学院] 已从本次任务移除 {removed} 个节点")
+
+    def _ulearning_toggle(self, event):
+        tree = self.ulearning_course_tree
+        row = tree.identify_row(event.y)
+        if not row:
+            return
+        # 勾选/取消都作用到整棵子树, 避免只勾了课程却漏掉下面的章和节
+        items = []
+        def collect(node):
+            items.append(node)
+            for child in tree.get_children(node):
+                collect(child)
+        collect(row)
+        marking = row not in self._ulearning_checked
+        for item in items:
+            if marking:
+                self._ulearning_checked.add(item)
+                tree.item(item, text=f"[✓] {self._ulearning_names[item]}")
+            else:
+                self._ulearning_checked.discard(item)
+                tree.item(item, text=f"[ ] {self._ulearning_names[item]}")
+
+    def _ulearning_select(self, mode):
+        tree = self.ulearning_course_tree
+        self._ulearning_checked.clear()
+        if mode == "all":
+            def mark_all(node):
+                for child in tree.get_children(node):
+                    self._ulearning_checked.add(child)
+                    mark_all(child)
+            mark_all("")
+        for item in self._ulearning_names:
+            if tree.exists(item):
+                mark = "✓" if item in self._ulearning_checked else " "
+                tree.item(item, text=f"[{mark}] {self._ulearning_names[item]}")
+
+    def _ulearning_payload(self):
+        return {
+            "site": self.ulearning_site.get(),
+            "username": self.ulearning_user.get().strip(),
+            "password": self.ulearning_password.get(),
+        }
+
+    def _ulearning_study_payload(self):
+        """把界面里的时长/冷却收成 dict; 非法输入直接报错, 不静默发送。"""
+        study = {}
+        names = {"document": "文档", "question": "题目", "content": "纯文本"}
+        for kind, (low_var, high_var) in self.ulearning_study.items():
+            try:
+                low = int(low_var.get())
+                high = int(high_var.get())
+            except ValueError:
+                raise ValueError(f"{names[kind]}时长请填写整数秒。") from None
+            if low < 0 or high < low:
+                raise ValueError(f"{names[kind]}时长需满足 0 ≤ 最小值 ≤ 最大值。")
+            if high > 3600:
+                raise ValueError(f"{names[kind]}时长上限为 3600 秒。")
+            study[kind] = {"min": low, "max": high}
+        try:
+            sleep = float(self.ulearning_sleep.get())
+        except ValueError:
+            raise ValueError("小节冷却请填写数字秒。") from None
+        if not 0 <= sleep <= 120:
+            raise ValueError("小节冷却需在 0 到 120 秒之间。")
+        study["sleep"] = sleep
+        return study
+
+    def ulearning_fetch_courses(self):
+        if self.ulearning_pending or self.ulearning_process is not None:
+            return
+        payload = self._ulearning_payload()
+        if not payload["username"] or not payload["password"]:
+            messagebox.showerror("缺少优学院账号", "请填写优学院账号和密码。")
+            return
+        self.ulearning_pending = True
+        self.ulearning_fetch_button.configure(state="disabled")
+        self.ulearning_start_button.configure(state="disabled")
+        self.ulearning_status.set("正在登录优学院…")
+        self.ulearning_status_label.configure(style="running.Status.TLabel")
+        threading.Thread(
+            target=self._ulearning_worker, args=("courses", {**payload}), daemon=True).start()
+
+    def ulearning_fetch_tree(self):
+        """读取五层课件树：课程 → 教材 → 章 → 节 → 页面。"""
+        if self.ulearning_pending or self.ulearning_process is not None:
+            return
+        payload = self._ulearning_payload()
+        if not payload["username"] or not payload["password"]:
+            messagebox.showerror("缺少优学院账号", "请填写优学院账号和密码。")
+            return
+        courses, textbooks, _sections, _pages = self._ulearning_selection()
+        payload.update(courseIds=sorted(courses), textbookIds=sorted(textbooks))
+        self.ulearning_pending = True
+        self.ulearning_fetch_button.configure(state="disabled")
+        self.ulearning_tree_button.configure(state="disabled")
+        self.ulearning_start_button.configure(state="disabled")
+        self.ulearning_status.set("正在解析课件树…")
+        self.ulearning_status_label.configure(style="running.Status.TLabel")
+        self._ulearning_log("[优学院] 开始读取课件树")
+        threading.Thread(target=self._ulearning_worker, args=("tree", payload), daemon=True).start()
+
+    def ulearning_start(self):
+        if self.ulearning_pending or self.ulearning_process is not None:
+            return
+        payload = self._ulearning_payload()
+        if not payload["username"] or not payload["password"]:
+            messagebox.showerror("缺少优学院账号", "请填写优学院账号和密码。")
+            return
+        courses, textbooks, sections, pages = self._ulearning_selection()
+        try:
+            study = self._ulearning_study_payload()
+        except ValueError as exc:
+            messagebox.showerror("时长设置有误", str(exc))
+            return
+        payload.update(
+            courseIds=sorted(courses), textbookIds=sorted(textbooks),
+            sectionIds=sorted(sections), pageIds=sorted(pages),
+            antiDetection=bool(self.ulearning_anti.get()), fullRun=bool(self.ulearning_full.get()),
+            study=study,
+        )
+        self.ulearning_status.set("正在准备课件…")
+        self.ulearning_status_label.configure(style="running.Status.TLabel")
+        self.ulearning_start_button.configure(state="disabled")
+        self.ulearning_stop_button.configure(state="normal")
+        self._ulearning_log(
+            f"[优学院] 开始；课程 {sorted(courses) or '全部'}，教材 {sorted(textbooks) or '全部'}，"
+            f"节 {len(sections) or '全部'}，页面 {len(pages) or '全部'}"
+        )
+        threading.Thread(target=self._ulearning_worker, args=("run", payload), daemon=True).start()
+
+    def ulearning_stop(self):
+        terminate_worker(self.ulearning_process)
+        self.ulearning_status.set("已停止")
+        self.ulearning_status_label.configure(style="stopped.Status.TLabel")
+
+    def _ulearning_worker(self, action, payload):
+        self.ulearning_pending = True
+        result_path = self.app_dir / f".ulearning-{uuid.uuid4().hex}.json"
+        payload_path = self.app_dir / f".ulearning-{uuid.uuid4().hex}.json.in"
+        log_path = payload_path.with_suffix(".log")
+        payload_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        command = worker_command("--solo-ulearning", self.config_path)
+        # 窗口化子进程没有控制台，日志必须落到文件，再逐行回读
+        command.extend([
+            action, "--payload-file", str(payload_path), "--output", str(result_path),
+            "--solo-log", str(log_path),
+        ])
+        process = None
+        try:
+            env = {**self._worker_env(), "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"}
+            process = subprocess.Popen(
+                command, cwd=self.app_dir, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                env=env,
+            )
+            self.ulearning_process = process
+            code = self._pump_ulearning_log(process, log_path)
+            if result_path.exists():
+                body = json.loads(result_path.read_text(encoding="utf-8"))
+            else:
+                body = {"ok": False, "error": "优学院子进程未返回结果，请查看上方日志。"}
+            self.ulearning_results.put((action, code, body))
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            self.ulearning_results.put((action, 1, {"ok": False, "error": str(exc)}))
+        finally:
+            self.ulearning_process = None
+            for path in (result_path, payload_path):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _pump_ulearning_log(self, process, log_path):
+        """跟随子进程日志文件，直到进程退出且文件读尽。"""
+        stream = None
+        try:
+            while True:
+                if stream is None and log_path.exists():
+                    try:
+                        stream = log_path.open("r", encoding="utf-8", errors="replace")
+                    except OSError:
+                        stream = None
+                if stream is not None:
+                    for line in stream.readlines():
+                        self.ulearning_results.put(("log", line))
+                code = process.poll()
+                if code is not None:
+                    if stream is not None:
+                        for line in stream.readlines():
+                            self.ulearning_results.put(("log", line))
+                    return code
+                time.sleep(0.2)
+        finally:
+            if stream is not None:
+                stream.close()
+            try:
+                log_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def _show_ulearning_result(self, *message):
+        if message[0] == "log":
+            self._ulearning_log(message[1])
+            return
+        action, code, body = message
+        self.ulearning_pending = False
+        self.ulearning_fetch_button.configure(state="normal")
+        self.ulearning_tree_button.configure(state="normal")
+        self.ulearning_start_button.configure(state="normal")
+        self.ulearning_stop_button.configure(state="disabled")
+        ok = isinstance(body, dict) and body.get("ok")
+        if action == "courses":
+            if not ok:
+                self.ulearning_status.set("读取课程失败")
+                self.ulearning_status_label.configure(style="failed.Status.TLabel")
+                messagebox.showerror("读取优学院课程失败", str((body or {}).get("error", "未知错误"))[:1800])
+                return
+            self._ulearning_show_courses(body["result"].get("courses", []))
+            self.ulearning_status.set(f"已读取 {len(self.ulearning_courses)} 门课程")
+            self.ulearning_status_label.configure(style="success.Status.TLabel")
+            return
+        if action == "tree":
+            if not ok:
+                self.ulearning_status.set("读取课件树失败")
+                self.ulearning_status_label.configure(style="failed.Status.TLabel")
+                messagebox.showerror("读取课件树失败", str((body or {}).get("error", "未知错误"))[:1800])
+                return
+            self._ulearning_show_tree(body["result"].get("courses", []))
+            self.ulearning_status.set("课件树已读取")
+            self.ulearning_status_label.configure(style="success.Status.TLabel")
+            return
+        if ok:
+            self.ulearning_status.set("刷课流程已结束")
+            self.ulearning_status_label.configure(style="success.Status.TLabel")
+        else:
+            self.ulearning_status.set("刷课失败，请查看日志")
+            self.ulearning_status_label.configure(style="failed.Status.TLabel")
+            self._ulearning_log((body or {}).get("error", "未知错误"))
+
+    def _ulearning_show_courses(self, courses):
+        tree = self.ulearning_course_tree
+        tree.delete(*tree.get_children(""))
+        self._ulearning_checked = set()
+        self._ulearning_names = {}
+        self._ulearning_kinds = {}
+        self.ulearning_courses = courses or []
+        for course in self.ulearning_courses:
+            course_id = f"c{course.get('courseId')}"
+            name = f"{course.get('name', '未命名')} · {course.get('teacherName', '')}"
+            self._ulearning_names[course_id] = name
+            self._ulearning_kinds[course_id] = "course"
+            tree.insert(
+                "", "end", iid=course_id, text=f"[ ] {name}", values=("课程", f"{course.get('learnProgress', 0)}%"),
+                tags=("course",), open=True,
+            )
+            for textbook in course.get("textbooks") or []:
+                textbook_id = f"t{textbook.get('textbookId')}"
+                textbook_name = textbook.get("name", "未命名教材")
+                self._ulearning_names[textbook_id] = textbook_name
+                self._ulearning_kinds[textbook_id] = "textbook"
+                tree.insert(
+                    course_id, "end", iid=textbook_id, text=f"[ ] {textbook_name}",
+                    values=("教材", "-"),
+                )
+
+    PAGE_KINDS = {5: "文档/文本", 6: "视频", 7: "题目"}
+
+    def _ulearning_show_tree(self, courses):
+        """渲染五层课件树: 课程 → 教材 → 章 → 节 → 页面。"""
+        tree = self.ulearning_course_tree
+        tree.delete(*tree.get_children(""))
+        self._ulearning_checked = set()
+        self._ulearning_names = {}
+        self._ulearning_kinds = {}
+        self.ulearning_courses = courses or []
+        for course in self.ulearning_courses:
+            course_id = f"c{course.get('id')}"
+            self._ulearning_names[course_id] = course.get("name", "未命名课程")
+            self._ulearning_kinds[course_id] = "course"
+            tree.insert(
+                "", "end", iid=course_id, text=f"[ ] {course.get('name', '未命名课程')}",
+                values=("课程", course.get("pending", 0)), tags=("course",), open=False,
+            )
+            for textbook in course.get("textbooks") or []:
+                textbook_id = f"t{textbook.get('id')}"
+                self._ulearning_names[textbook_id] = textbook.get("name", "未命名教材")
+                self._ulearning_kinds[textbook_id] = "textbook"
+                tree.insert(
+                    course_id, "end", iid=textbook_id, text=f"[ ] {textbook.get('name', '未命名教材')}",
+                    values=("教材", textbook.get("pending", 0)), open=False,
+                )
+                for chapter in textbook.get("chapters") or []:
+                    chapter_id = f"h{chapter.get('id')}"
+                    self._ulearning_names[chapter_id] = chapter.get("name", "未命名章")
+                    self._ulearning_kinds[chapter_id] = "chapter"
+                    tree.insert(
+                        textbook_id, "end", iid=chapter_id,
+                        text=f"[ ] {chapter.get('name', '未命名章')}",
+                        values=("章", chapter.get("pending", 0)), open=False,
+                    )
+                    for section in chapter.get("sections") or []:
+                        section_id = f"s{section.get('id')}"
+                        self._ulearning_names[section_id] = section.get("name", "未命名节")
+                        self._ulearning_kinds[section_id] = "section"
+                        tree.insert(
+                            chapter_id, "end", iid=section_id,
+                            text=f"[ ] {section.get('name', '未命名节')}",
+                            values=("节", section.get("pending", 0)), open=False,
+                        )
+                        for page in section.get("pages") or []:
+                            page_id = f"p{page.get('id')}"
+                            label = f"{page.get('name', '未命名页面')}"
+                            if page.get("complete"):
+                                label += "（已完成）"
+                            self._ulearning_names[page_id] = label
+                            self._ulearning_kinds[page_id] = "page"
+                            tree.insert(
+                                section_id, "end", iid=page_id, text=f"[ ] {label}",
+                                values=(self.PAGE_KINDS.get(page.get("type"), "其他"), "-"),
+                            )
     def _build_deepseek_guide(self, parent):
         guide = ttk.Frame(parent, style="Panel.TFrame")
         guide.pack(fill="x", pady=(0, 8))
@@ -1036,6 +1580,7 @@ class SoloWindow:
     def _update_provider(self, *_args):
         mode = self._selected_mode()
         providers = set(provider_names(self._selected_provider(mode)))
+        self._refresh_ulearning_hint()
         for key, row in self.provider_selectors.items():
             if key == mode:
                 row.pack(fill="x")
@@ -1690,6 +2235,7 @@ class SoloWindow:
             terminate_worker(self.course_process)
             terminate_worker(self.ai_process)
             terminate_worker(self.homework_process)
+            terminate_worker(self.ulearning_process)
         self._close_task_log()
         self.root.destroy()
 
@@ -1768,6 +2314,11 @@ class SoloWindow:
         while True:
             try:
                 self._show_homework_result(*self.homework_results.get_nowait())
+            except queue.Empty:
+                break
+        while True:
+            try:
+                self._show_ulearning_result(*self.ulearning_results.get_nowait())
             except queue.Empty:
                 break
         while True:
