@@ -28,7 +28,7 @@ ROOT_FILES = {
     "gunicorn.conf.py", "requirements.txt", "pyproject.toml", "config_template.ini",
     "install.sh", "start.sh", "stop.sh", "status.sh", "logs.sh",
 }
-SOURCE_DIRS = {"api", "webapp", "resource", "deploy", "docs", "scripts", "tests"}
+SOURCE_DIRS = {"api", "webapp", "ulearning", "resource", "deploy", "docs", "scripts", "tests"}
 RESERVED = {".env", ".git", ".web-update", "var", "venv", "config.ini", "cookies.txt", "cache.json", "__pycache__"}
 MAX_EXPANDED = 192 * 1024 * 1024
 

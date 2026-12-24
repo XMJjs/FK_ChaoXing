@@ -20,8 +20,8 @@ from api.log_redaction import read_log_tail, redact_text
 from api.task_result import RESULT_LABELS
 from api.timeutil import beijing_now, format_beijing
 from .auth import login_required
-from .config_service import (list_profiles, load_profile, parse_form, public_config,
-                              save_profile, write_ini)
+from .config_service import (list_profiles, load_profile, parse_form, parse_ulearning_form,
+                              public_config, save_profile, write_ini)
 from .db import active_profile_task, audit, execute, get_db, query_all, query_one, transaction, utcnow
 from .scheduler import (ProfileBusyError, _start_scheduled_task, active_window,
                         move_pending_request, parse_windows, reserve_window, roll_pending_requests)
@@ -288,7 +288,10 @@ def settings():
                 audit("profile_deleted", "profile", profile_id, actor_user_id=g.user["id"], ip_address=request.remote_addr)
                 flash("配置已删除", "success")
                 return redirect(url_for("dashboard.settings"))
-            config = parse_form(request.form, config)
+            if request.form.get("scope") == "ulearning":
+                config = parse_ulearning_form(request.form, config)
+            else:
+                config = parse_form(request.form, config)
             save_profile(g.user["id"], profile_id, config)
             audit("config_updated", "profile", profile_id, actor_user_id=g.user["id"], ip_address=request.remote_addr)
             flash("配置已安全保存", "success")

@@ -19,7 +19,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from webapp import create_app  # noqa: E402
 from webapp.config_service import (  # noqa: E402
-    DEFAULT_CONFIG, parse_form, save_config, validate_ulearning,
+    DEFAULT_CONFIG, parse_form, parse_ulearning_form, save_config, validate_ulearning,
 )
 from webapp.db import execute, query_one, utcnow  # noqa: E402
 
@@ -143,6 +143,24 @@ class UlearningWebTestCase(unittest.TestCase):
         self.assertEqual(saved["ulearning"]["document_min"], 60)
         self.assertEqual(saved["ulearning"]["sleep"], 2.0)
         self.assertNotIn("pass" + "word", [])
+
+    def test_parse_ulearning_form_saves_without_learning_account(self):
+        existing = {section: values.copy() for section, values in DEFAULT_CONFIG.items()}
+        saved = parse_ulearning_form({
+            "ulearning.site": "dgut",
+            "ulearning.username": "S2600000",
+            "ulearning.password": "UlPass123",
+            "ulearning.document_min": "60",
+            "ulearning.document_max": "90",
+            "ulearning.question_min": "30",
+            "ulearning.question_max": "50",
+            "ulearning.content_min": "10",
+            "ulearning.content_max": "20",
+            "ulearning.sleep": "2",
+        }, existing)
+        self.assertEqual(saved["ulearning"]["username"], "S2600000")
+        self.assertEqual(saved["ulearning"]["password"], "UlPass123")
+        self.assertEqual(saved["common"]["username"], "")
 
     # ---- CSRF / 参数校验 ----
     def test_create_job_requires_csrf(self):

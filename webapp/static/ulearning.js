@@ -53,7 +53,7 @@
   function nodeHtml(kind, id, name, extra) {
     var checked = picked[kind] && picked[kind].has(String(id)) ? " checked" : "";
     return (
-      '<li role="treeitem"><label class="ul-node">' +
+      '<label class="ul-node">' +
       '<input type="checkbox" data-kind="' + kind + '" data-id="' + escapeHtml(id) + '"' + checked + ">" +
       '<span class="ul-node-kind">' + (KIND_LABEL[kind] || kind) + "</span>" +
       "<span class=\"ul-node-name\">" + escapeHtml(name) + "</span>" +

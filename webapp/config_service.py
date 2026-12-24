@@ -194,6 +194,30 @@ def parse_form(form, existing, *, account_only=False):
     return _normalize_config(config)
 
 
+def parse_ulearning_form(form, existing):
+    """优学院设置表单：只更新 [ulearning] 段，不影响学习通账号。"""
+    config = deepcopy(existing)
+    section = config["ulearning"]
+    for key, default in DEFAULT_CONFIG["ulearning"].items():
+        field = f"ulearning.{key}"
+        if field not in form and ("ulearning", key) not in VISIBLE_BOOL_FIELDS:
+            continue
+        if ("ulearning", key) in SECRET_FIELDS and not form.get(field, "").strip():
+            continue
+        raw = form.get(field, "")
+        if ("ulearning", key) in BOOL_FIELDS:
+            value = field in form
+        elif ("ulearning", key) in INT_FIELDS:
+            value = int(float(raw))
+        elif isinstance(default, float):
+            value = float(raw)
+        else:
+            value = raw.strip()
+        section[key] = value
+    validate_ulearning(section)
+    return _normalize_config(config)
+
+
 def validate_config(config, *, account_only=False):
     common = config["common"]
     if common["use_cookies"] and not common.get("cookies", "").strip():

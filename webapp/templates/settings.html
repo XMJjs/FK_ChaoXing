@@ -99,6 +99,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="profile_id" value="{{ profile.id }}">
     <input type="hidden" name="action" value="save">
+    <input type="hidden" name="scope" value="ulearning">
     <label>站点
       <select name="ulearning.site">
         {% for value, label in [('ulearning','优学院主站'),('dgut','东莞理工学院')] %}
